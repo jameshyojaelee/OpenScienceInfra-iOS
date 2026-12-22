@@ -229,6 +229,26 @@
   }
 }
 
+@keyframes arrow-nudge-up {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes arrow-nudge-down {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(4px);
+  }
+}
+
 .animate-rise {
   animation: hub-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
@@ -243,7 +263,15 @@
 }
 
 .animate-sheet {
-  animation: sheet-spring 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: sheet-spring 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-nudge-up {
+  animation: arrow-nudge-up 1.6s ease-in-out infinite;
+}
+
+.animate-nudge-down {
+  animation: arrow-nudge-down 1.6s ease-in-out infinite;
 }
 
 .segmented-pill {
@@ -258,6 +286,8 @@
   .animate-aura,
   .animate-launch-bloom,
   .animate-sheet,
+  .animate-nudge-up,
+  .animate-nudge-down,
   .segmented-pill,
   .studio-card,
   .press-scale {

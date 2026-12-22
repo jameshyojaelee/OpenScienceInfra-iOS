@@ -5,7 +5,12 @@ import { DisciplineTabs } from './components/DisciplineTabs';
 import { HandoffInbox, type LoadState } from './components/HandoffInbox';
 import { ImportMenu, StrictOfflineToggle, Wordmark } from './components/HubHeader';
 import { ImportSheet, type ImportItem } from './components/ImportSheet';
-import { PwaInstallBanner } from './components/PwaInstallBanner';
+import {
+  HeaderInstallButton,
+  InstallAppSheet,
+  PwaInstallBanner,
+  usePwaInstall,
+} from './components/PwaInstallBanner';
 import { StudioCard } from './components/StudioCard';
 import { VaultBrowser } from './components/VaultBrowser';
 import { createHubPlatform, type HubPlatform, type OpenFileEvent } from './lib/platform';
@@ -49,6 +54,7 @@ export interface AppProps {
 
 export default function App({ studios = STUDIOS, platform: platformProp, navigate = defaultNavigate }: AppProps) {
   const platform = useMemo(() => platformProp ?? createHubPlatform(), [platformProp]);
+  const pwaInstall = usePwaInstall();
 
   const [filter, setFilter] = useState<DisciplineFilter>('all');
   const [strictOffline, setStrictOffline] = useState(false);
@@ -266,6 +272,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
                 </span>
               </a>
             )}
+            <HeaderInstallButton install={pwaInstall} onPress={() => platform.haptic('selection')} />
             <StrictOfflineToggle enabled={strictOffline} busy={offlineBusy} onToggle={() => void toggleStrictOffline()} />
             <ImportMenu busy={importBusy} onPickFiles={() => void pickFiles()} onPickFolder={() => void pickFolder()} />
           </div>
@@ -306,7 +313,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           <p className="mt-2 max-w-xl text-[14.5px] leading-relaxed text-subtle sm:text-[15.5px]">
             Open a studio, or import a file and the Hub routes it to the right tool. Everything stays on this device.
           </p>
-          <PwaInstallBanner />
+          <PwaInstallBanner install={pwaInstall} onPress={() => platform.haptic('selection')} />
         </section>
 
         <div className="mt-6 flex items-center justify-between gap-3">
@@ -350,15 +357,31 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
 
         <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-5 font-mono text-[10.5px] text-muted">
           <span>openscienceinfra.com · MIT</span>
-          <span>
-            {platform.mode === 'native'
-              ? typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-                ? 'Native iOS host'
-                : 'Offline Web App · app.openscienceinfra.com'
-              : 'Browser preview'}
-          </span>
+          <div className="flex items-center gap-3">
+            {pwaInstall.canShowInstall && (
+              <button
+                type="button"
+                onClick={() => {
+                  platform.haptic('selection');
+                  pwaInstall.openSheet();
+                }}
+                className="text-sky-300 underline-offset-4 hover:text-sky-200 hover:underline"
+              >
+                Save to Home Screen
+              </button>
+            )}
+            <span>
+              {platform.mode === 'native'
+                ? typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+                  ? 'Native iOS host'
+                  : 'Offline Web App · app.openscienceinfra.com'
+                : 'Browser preview'}
+            </span>
+          </div>
         </footer>
       </main>
+
+      <InstallAppSheet install={pwaInstall} />
 
       {importItems && (
         <ImportSheet
