@@ -1,14 +1,32 @@
-import { defineConfig } from 'vitest/config';
+import { defineConfig, type Plugin } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 const devHost = process.env.TAURI_DEV_HOST;
 
+/**
+ * Vite's `base: "./"` rewrites `/manifest.webmanifest` and `/icons/apple-touch-icon.png`
+ * to `./...`. Keep root-level PWA metadata links root-absolute so Chrome on iOS
+ * (`SFAddToHomeScreenInfo`) and Safari always resolve the manifest & touch icon cleanly.
+ */
+function preserveRootPwaHeadLinks(): Plugin {
+  return {
+    name: 'preserve-root-pwa-head-links',
+    transformIndexHtml(html) {
+      return html
+        .replace('href="./manifest.webmanifest"', 'href="/manifest.webmanifest"')
+        .replace('href="./favicon.svg"', 'href="/favicon.svg"')
+        .replace('href="./icons/apple-touch-icon.png"', 'href="/icons/apple-touch-icon.png"')
+        .replace('src="./osi-pwa-shim.js"', 'src="/osi-pwa-shim.js"');
+    },
+  };
+}
+
 // `base: "./"` keeps every asset URL relative so the Hub loads from the
 // Tauri asset protocol and studios can live at `./studios/<slug>/index.html`.
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), preserveRootPwaHeadLinks()],
   clearScreen: false,
   server: {
     // Must match `build.devUrl` in src-tauri/tauri.conf.json.
