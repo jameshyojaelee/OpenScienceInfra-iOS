@@ -1,0 +1,11 @@
+{
+  "/studios/figsmith/packs/pack-core-hero.fspack": {
+    "parts": [
+      "/studios/figsmith/packs/pack-core-hero.fspack.part00",
+      "/studios/figsmith/packs/pack-core-hero.fspack.part01",
+      "/studios/figsmith/packs/pack-core-hero.fspack.part02"
+    ],
+    "size": 44567331,
+    "contentType": "application/octet-stream"
+  }
+}

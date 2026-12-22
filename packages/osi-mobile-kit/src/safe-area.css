@@ -1,0 +1,53 @@
+/* Shared iOS & iPadOS safe-area, viewport, and touch ergonomics tokens for all OSI studios */
+:root {
+  --osi-sat: env(safe-area-inset-top, 0px);
+  --osi-sab: env(safe-area-inset-bottom, 0px);
+  --osi-sal: env(safe-area-inset-left, 0px);
+  --osi-sar: env(safe-area-inset-right, 0px);
+  --osi-touch-min: 44px;
+}
+
+html.osi-mobile-host,
+body.osi-mobile-host {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.osi-canvas-surface {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.osi-safe-top {
+  padding-top: var(--osi-sat);
+}
+
+.osi-safe-bottom {
+  padding-bottom: var(--osi-sab);
+}
+
+.osi-safe-x {
+  padding-left: var(--osi-sal);
+  padding-right: var(--osi-sar);
+}
+
+@media (pointer: coarse) {
+  .osi-touch-target {
+    min-width: var(--osi-touch-min);
+    min-height: var(--osi-touch-min);
+  }
+}
+
+.osi-desktop-only {
+  display: initial;
+}
+
+html.osi-mobile-host .osi-desktop-only {
+  display: none !important;
+}

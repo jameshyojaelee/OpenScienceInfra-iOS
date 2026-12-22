@@ -1,0 +1,150 @@
+name: Open Science Infra iOS & iPadOS CI / TestFlight
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: 'Upload signed Release IPA to TestFlight'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rdkit-xcframework:
+    name: Build & Cache BondSmith ChemRdkit.xcframework
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jameshyojaelee/BondSmith
+          path: BondSmith
+      - name: Restore ChemRdkit.xcframework cache
+        id: rdkit-cache
+        uses: actions/cache@v4
+        with:
+          path: BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework
+          key: chem-rdkit-ios-${{ hashFiles('BondSmith/native/rdkit-bridge/cmake/versions.cmake', 'BondSmith/native/rdkit-bridge/src/**', 'BondSmith/native/rdkit-bridge/CMakeLists.txt') }}
+      - name: Cross-compile ChemRdkit.xcframework (OS64 + SIMULATORARM64)
+        if: steps.rdkit-cache.outputs.cache-hit != 'true'
+        working-directory: BondSmith/native/rdkit-bridge
+        run: bash scripts/build-ios-xcframework.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chem-rdkit-xcframework
+          path: BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework
+
+  build-studio-modules:
+    name: Build Studio Module (${{ matrix.studio }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - studio: pstash
+            repo: jameshyojaelee/pStash
+            dist: apps/web/dist-ios
+          - studio: flowcyto
+            repo: jameshyojaelee/FlowCyto
+            dist: apps/web/dist-ios
+          - studio: pixelogy
+            repo: jameshyojaelee/Pixelogy
+            dist: apps/web/dist-ios
+          - studio: bondsmith
+            repo: jameshyojaelee/BondSmith
+            dist: apps/desktop/dist-ios
+          - studio: sigcurve
+            repo: jameshyojaelee/SigCurve
+            dist: apps/web/dist-ios
+          - studio: figsmith
+            repo: jameshyojaelee/FigSmith
+            dist: apps/web/dist-ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build:ios-module
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-dist-${{ matrix.studio }}
+          path: ${{ matrix.dist }}
+
+  ios-simulator-build-and-smoke:
+    name: Xcode iOS Simulator Build & Smoke Test
+    runs-on: macos-15
+    needs: [rdkit-xcframework, build-studio-modules]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenScienceInfra-iOS
+      - name: Checkout sibling studio Rust plugin repos
+        run: |
+          for repo in pStash FlowCyto Pixelogy BondSmith SigCurve FigSmith; do
+            git clone --depth 1 "https://github.com/jameshyojaelee/${repo}.git" "${repo}"
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: chem-rdkit-xcframework
+          path: BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework
+      - name: Download built studio web bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: studio-dist-*
+          path: downloaded-studios
+      - name: Stage studio bundles into sibling dist-ios paths
+        run: |
+          mv downloaded-studios/studio-dist-pstash pStash/apps/web/dist-ios
+          mv downloaded-studios/studio-dist-flowcyto FlowCyto/apps/web/dist-ios
+          mv downloaded-studios/studio-dist-pixelogy Pixelogy/apps/web/dist-ios
+          mv downloaded-studios/studio-dist-bondsmith BondSmith/apps/desktop/dist-ios
+          mv downloaded-studios/studio-dist-sigcurve SigCurve/apps/web/dist-ios
+          mv downloaded-studios/studio-dist-figsmith FigSmith/apps/web/dist-ios
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Install host deps, sync studios, build Hub
+        working-directory: OpenScienceInfra-iOS
+        run: |
+          npm ci
+          npm run sync:studios:strict
+          npm run build:hub
+      - name: Rust cross-check all 6 studio plugins + unified host
+        working-directory: OpenScienceInfra-iOS
+        run: |
+          cargo check --manifest-path src-tauri/Cargo.toml --features all-studios --target aarch64-apple-ios-sim
+          cargo check --manifest-path src-tauri/Cargo.toml --features all-studios --target aarch64-apple-ios
+      - name: Initialize & build Tauri iOS Simulator app
+        working-directory: OpenScienceInfra-iOS
+        env:
+          BONDSMITH_RDKIT_XCFRAMEWORK: ${{ github.workspace }}/BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework
+        run: |
+          npx tauri ios init --ci
+          npx tauri ios build --target aarch64-sim --debug -- --features all-studios
+
+  ios-testflight-release:
+    name: Signed Release IPA & TestFlight Upload
+    runs-on: macos-15
+    needs: [ios-simulator-build-and-smoke]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.upload_testflight == 'true'
+    steps:
+      - name: Verify Apple Developer secrets present
+        run: |
+          if [ -z "${{ secrets.APPLE_TEAM_ID }}" ] || [ -z "${{ secrets.ASC_KEY_ID }}" ]; then
+            echo "Set APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_PRIVATE_KEY, and signing certs in GitHub Secrets to enable TestFlight upload."
+            exit 1
+          fi
+      - name: Placeholder for signed archive & xcrun altool upload
+        run: echo "Ready to build signed aarch64-apple-ios Release IPA and upload via xcrun altool --upload-app"

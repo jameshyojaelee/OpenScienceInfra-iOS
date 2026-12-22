@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key>
+  <string>Open Science Infra</string>
+  <key>UIFileSharingEnabled</key>
+  <true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key>
+  <true/>
+  <key>UIApplicationSupportsMultipleScenes</key>
+  <true/>
+  <key>CADisableMinimumFrameDurationOnPhone</key>
+  <true/>
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <false/>
+  <key>NSCameraUsageDescription</key>
+  <string>Open Science Infra uses the camera in Pixelogy to photograph agarose gels, Western blots, and culture plates locally with zero cloud uploads.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Save exported scientific figures, plots, and Motion Studio animations to your photo library.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.openscienceinfra.app.schemes</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>openscienceinfra</string>
+        <string>pstash</string>
+        <string>flowcyto</string>
+        <string>pixelogy</string>
+        <string>bondsmith</string>
+        <string>sigcurve</string>
+        <string>figsmith</string>
+      </array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Open Science Infra Scientific Data</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.data</string>
+        <string>public.item</string>
+        <string>public.svg-image</string>
+        <string>public.tiff</string>
+        <string>public.comma-separated-values-text</string>
+        <string>public.json</string>
+        <string>public.xml</string>
+        <string>public.folder</string>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>

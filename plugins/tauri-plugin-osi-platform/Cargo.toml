@@ -1,0 +1,33 @@
+[package]
+name = "tauri-plugin-osi-platform"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77.2"
+license = "MIT"
+description = "Shared native iOS/iPadOS platform capabilities (plugin:osi-platform|*) for the Open Science Infra Tauri v2 host"
+links = "tauri-plugin-osi-platform"
+exclude = ["/ios/.build", "/.tauri", "/target"]
+
+[lib]
+name = "tauri_plugin_osi_platform"
+path = "src/lib.rs"
+
+[dependencies]
+tauri = { version = "2.11" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4", "serde"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+
+[dev-dependencies]
+tempfile = "3"
+tauri = { version = "2.11", features = ["test"] }
+toml = "0.8"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+plist = "1"

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-save-or-share-file"
+description = "Enables the save_or_share_file command without any pre-configured scope."
+commands.allow = ["save_or_share_file"]
+
+[[permission]]
+identifier = "deny-save-or-share-file"
+description = "Denies the save_or_share_file command without any pre-configured scope."
+commands.deny = ["save_or_share_file"]

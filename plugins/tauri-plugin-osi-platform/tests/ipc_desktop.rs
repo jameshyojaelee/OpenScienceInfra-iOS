@@ -1,0 +1,222 @@
+//! End-to-end desktop test through Tauri's mock IPC: proves the plugin initializes, every
+//! command is routed as `plugin:osi-platform|<name>`, and bridge.ts's camelCase argument
+//! names bind to the Rust parameters.
+#![cfg(not(target_os = "ios"))]
+
+use base64::Engine;
+use serde_json::{json, Value};
+use tauri::{
+    ipc::{CallbackFn, InvokeBody, InvokeResponseBody},
+    test::{get_ipc_response, mock_builder, mock_context, noop_assets, INVOKE_KEY},
+    webview::InvokeRequest,
+    Manager, WebviewWindowBuilder,
+};
+
+/// Mock contexts carry no plugin ACL manifests, so register this plugin's real permission
+/// set (one `allow-<cmd>` per command + `permissions/default.toml`) and grant only
+/// `osi-platform:default`: the test fails if the default set misses a command.
+fn context_with_plugin_acl() -> tauri::Context<tauri::test::MockRuntime> {
+    use std::collections::BTreeMap;
+    use tauri::utils::acl::{manifest::Manifest, Permission, PermissionSet};
+    let mut permissions = BTreeMap::new();
+    for cmd in [
+        "get_system_info",
+        "set_strict_offline",
+        "pick_files",
+        "pick_folder",
+        "save_or_share_file",
+        "vault_list",
+        "vault_read_bytes",
+        "vault_write_bytes",
+        "write_clipboard_multi_uti",
+        "capture_lab_image",
+        "video_export_probe",
+        "video_export_start",
+        "video_export_push_frame",
+        "video_export_finish",
+        "video_export_cancel",
+        "create_handoff",
+        "consume_handoff",
+        "list_handoffs",
+        "trigger_haptic",
+        "ensure_odr_pack",
+    ] {
+        let id = format!("allow-{}", cmd.replace('_', "-"));
+        let p: Permission =
+            serde_json::from_value(json!({"identifier": id, "commands": {"allow": [cmd]}}))
+                .unwrap();
+        permissions.insert(id, p);
+    }
+    let default_toml: toml::Value = toml::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/permissions/default.toml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let default_perms = default_toml["default"]["permissions"].clone();
+    let default: PermissionSet = serde_json::from_value(json!({
+        "identifier": "default", "description": "default",
+        "permissions": serde_json::to_value(default_perms).unwrap()
+    }))
+    .unwrap();
+    let manifest = Manifest {
+        default_permission: Some(default),
+        permissions,
+        permission_sets: BTreeMap::new(),
+        global_scope_schema: None,
+    };
+    let mut ctx = mock_context(noop_assets());
+    *ctx.runtime_authority_mut() = tauri::ipc::RuntimeAuthority::new(
+        BTreeMap::from([("osi-platform".to_string(), manifest)]),
+        Default::default(),
+    );
+    ctx
+}
+
+fn invoke<W: AsRef<tauri::Webview<tauri::test::MockRuntime>>>(
+    webview: &W,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, Value> {
+    let res = get_ipc_response(
+        webview,
+        InvokeRequest {
+            cmd: format!("plugin:osi-platform|{cmd}"),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: "tauri://localhost".parse().unwrap(),
+            body: InvokeBody::Json(args),
+            headers: Default::default(),
+            invoke_key: INVOKE_KEY.to_string(),
+        },
+    )?;
+    Ok(match res {
+        InvokeResponseBody::Json(s) => serde_json::from_str(&s).unwrap(),
+        InvokeResponseBody::Raw(_) => panic!("unexpected raw response"),
+    })
+}
+
+#[test]
+fn commands_round_trip_through_ipc() {
+    let vault = tempfile::tempdir().unwrap();
+    std::env::set_var(
+        tauri_plugin_osi_platform::VAULT_ROOT_ENV,
+        vault.path().join("OSI-Vault"),
+    );
+    let app = mock_builder()
+        .plugin(tauri_plugin_osi_platform::init())
+        .build(context_with_plugin_acl())
+        .expect("app builds with the plugin");
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new("osi-test")
+            .window("main")
+            .permission("osi-platform:default"),
+    )
+    .expect("capability resolves against the plugin manifest");
+    let w = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let b64 = base64::engine::general_purpose::STANDARD;
+
+    let info = invoke(&w, "get_system_info", json!({})).expect("get_system_info");
+    assert_eq!(info["deviceClass"], "desktop");
+    assert_eq!(info["strictOffline"], false);
+    assert!(info["vaultRoot"].as_str().unwrap().ends_with("OSI-Vault"));
+
+    assert_eq!(
+        invoke(&w, "set_strict_offline", json!({"enabled": true})).unwrap(),
+        json!(true)
+    );
+    assert_eq!(
+        invoke(&w, "get_system_info", json!({})).unwrap()["strictOffline"],
+        true
+    );
+
+    let written = invoke(
+        &w,
+        "vault_write_bytes",
+        json!({"studioSlug": "pstash", "relativeName": "pUC19.gb", "bytesBase64": b64.encode("LOCUS")}),
+    )
+    .expect("vault_write_bytes");
+    assert_eq!(written["name"], "pUC19.gb");
+    let read = invoke(&w, "vault_read_bytes", json!({"path": written["path"]})).unwrap();
+    assert_eq!(
+        read,
+        json!({"bytesBase64": b64.encode("LOCUS"), "sizeBytes": 5})
+    );
+    let listed = invoke(&w, "vault_list", json!({"studioSlug": "pstash"})).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let err = invoke(
+        &w,
+        "vault_write_bytes",
+        json!({"studioSlug": "pstash", "relativeName": "../escape", "bytesBase64": ""}),
+    )
+    .unwrap_err();
+    assert!(err.as_str().unwrap().contains("invalid path"), "{err}");
+
+    let handoff = invoke(
+        &w,
+        "create_handoff",
+        json!({"input": {"fromStudio": "pstash", "toStudio": "figsmith", "mimeType": "image/svg+xml",
+                         "label": "map", "fileName": "map.svg", "bytesBase64": b64.encode("<svg/>"),
+                         "metadata": {"k": 1}}}),
+    )
+    .expect("create_handoff");
+    let id = handoff["handoffId"].as_str().unwrap();
+    let inbox = invoke(&w, "list_handoffs", json!({"toStudio": "figsmith"})).unwrap();
+    assert_eq!(inbox[0]["handoffId"], id);
+    let consumed = invoke(&w, "consume_handoff", json!({"handoffId": id})).unwrap();
+    assert_eq!(consumed["bytesBase64"], b64.encode("<svg/>"));
+
+    let caps = invoke(&w, "video_export_probe", json!({})).unwrap();
+    assert_eq!(caps["available"], false);
+    let err = invoke(
+        &w,
+        "video_export_start",
+        json!({"request": {"width": 64, "height": 64, "fps": 30, "format": "mp4", "suggestedName": "t"}}),
+    )
+    .unwrap_err();
+    assert!(err.as_str().unwrap().contains("not available"), "{err}");
+    assert_eq!(
+        invoke(&w, "video_export_cancel", json!({"sessionId": "nope"})).unwrap(),
+        Value::Null
+    );
+
+    assert_eq!(
+        invoke(&w, "trigger_haptic", json!({"style": "success"})).unwrap(),
+        Value::Null
+    );
+    let odr = invoke(&w, "ensure_odr_pack", json!({"tag": "figsmith-icons-full"})).unwrap();
+    assert_eq!(
+        odr,
+        json!({"tag": "figsmith-icons-full", "ready": false, "mountPath": null})
+    );
+
+    // Native-only commands answer honestly on desktop instead of faking results.
+    for (cmd, args) in [
+        (
+            "pick_files",
+            json!({"extensions": ["gb"], "multiple": true}),
+        ),
+        ("pick_folder", json!({"purpose": null})),
+        ("capture_lab_image", json!({"options": {}})),
+        (
+            "write_clipboard_multi_uti",
+            json!({"payload": {"plainText": "x"}}),
+        ),
+        (
+            "save_or_share_file",
+            json!({"suggestedName": "a.csv", "bytesBase64": b64.encode("a"), "mimeType": "text/csv", "anchorRect": null}),
+        ),
+    ] {
+        let err = invoke(&w, cmd, args).unwrap_err();
+        assert!(
+            err.as_str()
+                .unwrap()
+                .contains("not available on this platform"),
+            "{cmd}: {err}"
+        );
+    }
+}

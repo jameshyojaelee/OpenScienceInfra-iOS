@@ -1,0 +1,267 @@
+@import "tailwindcss";
+@import "@osi/mobile-kit/safe-area.css";
+
+@theme {
+  --color-obsidian: #050608;
+  --color-surface: #0b0d12;
+  --color-ink: #eef1f6;
+  --color-muted: #8a94a6;
+  --color-subtle: #b2bccf;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Plus Jakarta Sans", "Inter", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "Geist Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body {
+    margin: 0;
+    height: 100%;
+    background-color: #050608;
+    color: #eef1f6;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* The kit sets overflow:hidden on html/body inside the host; the Hub owns its own scroller. */
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  #root {
+    height: 100%;
+  }
+
+  button {
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+
+  :focus-visible {
+    outline: 2px solid rgba(96, 165, 250, 0.85);
+    outline-offset: 2px;
+  }
+}
+
+.hub-scroll {
+  height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hub-safe-x {
+  padding-left: max(env(safe-area-inset-left, 0px), 16px);
+  padding-right: max(env(safe-area-inset-right, 0px), 16px);
+}
+
+@media (min-width: 640px) {
+  .hub-safe-x {
+    padding-left: max(env(safe-area-inset-left, 0px), 28px);
+    padding-right: max(env(safe-area-inset-right, 0px), 28px);
+  }
+}
+
+.hub-safe-top {
+  padding-top: max(env(safe-area-inset-top, 0px), 12px);
+}
+
+.hub-safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 24px);
+}
+
+/* Hairline engineering grid, radially masked (matches openscienceinfra.com). */
+.bg-hairline-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, black 30%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, black 30%, transparent 75%);
+}
+
+/*
+ * Studio grid: 1 column on iPhone, 2 on iPad portrait / Split View,
+ * 3 only on wide LANDSCAPE (a 13" iPad in portrait is 1024pt wide and stays at 2).
+ */
+.studio-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+@media (min-width: 640px) {
+  .studio-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@media (min-width: 1024px) and (orientation: landscape) {
+  .studio-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Inbox + Vault side-by-side on landscape iPad, stacked otherwise. */
+.hub-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (min-width: 1024px) and (orientation: landscape) {
+  .hub-panels {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    align-items: start;
+  }
+}
+
+/* Layered so Tailwind utilities (bg-*, border-*) on the same element win. */
+@layer components {
+  .glass {
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.052), rgba(255, 255, 255, 0.018));
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.07),
+      0 12px 32px rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+  }
+}
+
+.studio-card {
+  will-change: transform;
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms ease,
+    box-shadow 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.studio-card:active {
+  transform: scale(0.978);
+  transition-duration: 110ms;
+}
+
+@media (hover: hover) {
+  .studio-card:hover {
+    transform: translateY(-3px) scale(1.006);
+    border-color: rgba(255, 255, 255, 0.2);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 22px 52px rgba(0, 0, 0, 0.56);
+  }
+}
+
+.press-scale {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 220ms ease,
+    opacity 180ms ease;
+}
+
+.press-scale:active {
+  transform: scale(0.962);
+  transition-duration: 95ms;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes hub-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes aura-breathe {
+  0%,
+  100% {
+    transform: translateX(-50%) scale(1);
+    opacity: 0.62;
+  }
+  50% {
+    transform: translateX(-50%) scale(1.06);
+    opacity: 0.78;
+  }
+}
+
+@keyframes launch-bloom {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sheet-spring {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-rise {
+  animation: hub-rise 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-aura {
+  animation: aura-breathe 12s ease-in-out infinite;
+  transition: background 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-launch-bloom {
+  animation: launch-bloom 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-sheet {
+  animation: sheet-spring 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.segmented-pill {
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise,
+  .animate-aura,
+  .animate-launch-bloom,
+  .animate-sheet,
+  .segmented-pill,
+  .studio-card,
+  .press-scale {
+    animation: none;
+    transition: none;
+  }
+}

@@ -1,0 +1,112 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildStudioLaunchUrl,
+  extensionCandidates,
+  LAUNCH_PARAM_FILE,
+  LAUNCH_PARAM_HANDOFF,
+  openStudio,
+  routeFileToStudio,
+} from './routing';
+import { STUDIOS } from './studios';
+import { SEVENTH_STUDIO, fixtureStudios } from '../test/fixtures';
+
+describe('extension -> studio routing (generated studios.json)', () => {
+  it.each([
+    ['pUC19-EGFP.dna', 'pstash'],
+    ['PBMC_stim.fcs', 'flowcyto'],
+    ['HeLa_confocal.ome.tif', 'pixelogy'],
+    ['scaffold.chemz', 'bondsmith'],
+    ['IC50_curve.pzfx', 'sigcurve'],
+    ['Fig2_mechanism.figsmith', 'figsmith'],
+  ])('%s -> %s', (fileName, slug) => {
+    expect(routeFileToStudio(fileName, STUDIOS)?.slug).toBe(slug);
+  });
+
+  it('is case-insensitive and accepts full vault paths and folders', () => {
+    expect(routeFileToStudio('/var/mobile/OSI-Vault/Imaging/Z_STACK.OME.TIF', STUDIOS)?.slug).toBe('pixelogy');
+    expect(routeFileToStudio('OSI-Vault/Cytometry/run1.FCS', STUDIOS)?.slug).toBe('flowcyto');
+    expect(routeFileToStudio('OSI-Vault/Chemistry/compound.fid/', STUDIOS)?.slug).toBe('bondsmith');
+  });
+
+  it('returns null for unknown, extension-less, or empty names', () => {
+    expect(routeFileToStudio('notes.unknownext', STUDIOS)).toBeNull();
+    expect(routeFileToStudio('README', STUDIOS)).toBeNull();
+    expect(routeFileToStudio('', STUDIOS)).toBeNull();
+  });
+
+  it('tries the longest compound suffix first', () => {
+    expect(extensionCandidates('a/b/Cells.OME.TIF')).toEqual(['ome.tif', 'tif']);
+    expect(extensionCandidates('plasmid.dna')).toEqual(['dna']);
+    // App #7 claims the compound `ome.zarr`; the single `zarr` suffix is unclaimed.
+    const studios = fixtureStudios();
+    expect(routeFileToStudio('plate.ome.zarr', studios)?.slug).toBe(SEVENTH_STUDIO.slug);
+    expect(routeFileToStudio('plate.ome.tif', studios)?.slug).toBe('pixelogy');
+  });
+
+  it('routes extensions declared only by a newly added studio (App #7)', () => {
+    expect(routeFileToStudio('sample.spc', fixtureStudios())?.slug).toBe('spectrolab');
+    expect(routeFileToStudio('sample.spc', STUDIOS)).toBeNull();
+  });
+
+  it('first studio in registry order wins an extension conflict', () => {
+    const studios = fixtureStudios();
+    const greedy = { ...SEVENTH_STUDIO, slug: 'greedy', entry: './studios/greedy/index.html', supportedExtensions: ['dna'] };
+    expect(routeFileToStudio('x.dna', [...studios, greedy])?.slug).toBe('pstash');
+    expect(routeFileToStudio('x.dna', [greedy, ...studios])?.slug).toBe('greedy');
+  });
+});
+
+describe('studio launch URL generation', () => {
+  const flowcyto = { slug: 'flowcyto', entry: './studios/flowcyto/index.html' };
+
+  it('uses the host-recognised query parameter names', () => {
+    expect(LAUNCH_PARAM_FILE).toBe('file');
+    expect(LAUNCH_PARAM_HANDOFF).toBe('handoff');
+  });
+
+  it('builds a bare relative entry URL with no pending payload', () => {
+    expect(buildStudioLaunchUrl(flowcyto)).toBe('./studios/flowcyto/index.html');
+  });
+
+  it('encodes a pending file path', () => {
+    expect(buildStudioLaunchUrl(flowcyto, { filePath: 'OSI-Vault/Cytometry/run 1&2.fcs' })).toBe(
+      './studios/flowcyto/index.html?file=OSI-Vault%2FCytometry%2Frun+1%262.fcs',
+    );
+  });
+
+  it('encodes a handoff id (and both, handoff first like the host)', () => {
+    expect(buildStudioLaunchUrl(flowcyto, { handoffId: 'h_42' })).toBe('./studios/flowcyto/index.html?handoff=h_42');
+    const url = buildStudioLaunchUrl(flowcyto, { handoffId: 'h/42', filePath: '/Vault/a.fcs' });
+    expect(url).toBe('./studios/flowcyto/index.html?handoff=h%2F42&file=%2FVault%2Fa.fcs');
+    const params = new URL(url, 'https://tauri.localhost/index.html').searchParams;
+    expect(params.get('handoff')).toBe('h/42');
+    expect(params.get('file')).toBe('/Vault/a.fcs');
+  });
+
+  it('honours a manifest entry other than index.html', () => {
+    expect(buildStudioLaunchUrl({ slug: 'x', entry: './studios/x/app.html' }, { handoffId: 'h1' })).toBe(
+      './studios/x/app.html?handoff=h1',
+    );
+  });
+
+  it('every generated studio resolves to ./studios/<slug>/...', () => {
+    for (const s of STUDIOS) {
+      expect(buildStudioLaunchUrl(s)).toMatch(new RegExp(`^\\./studios/${s.slug}/`));
+    }
+  });
+
+  it('openStudio navigates bundled studios with the handoff URL', () => {
+    const navigate = vi.fn();
+    const result = openStudio('sigcurve', fixtureStudios(), { handoffId: 'h_42' }, navigate);
+    expect(result.status).toBe('launched');
+    expect(navigate).toHaveBeenCalledWith('./studios/sigcurve/index.html?handoff=h_42');
+  });
+
+  it('openStudio never navigates to a pending (unbundled) studio or an unknown slug', () => {
+    const navigate = vi.fn();
+    const pending = fixtureStudios().map((s) => (s.slug === 'pstash' ? { ...s, bundled: false } : s));
+    expect(openStudio('pstash', pending, { filePath: 'a.dna' }, navigate).status).toBe('pending');
+    expect(openStudio('nope', pending, {}, navigate)).toEqual({ status: 'unknown', slug: 'nope' });
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});

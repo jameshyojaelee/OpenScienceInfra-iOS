@@ -1,0 +1,93 @@
+{
+  "schemaVersion": 1,
+  "host": {
+    "name": "Open Science Infra",
+    "bundleId": "com.openscienceinfra.app",
+    "version": "0.1.0",
+    "minIosVersion": "16.0"
+  },
+  "studios": [
+    {
+      "slug": "pstash",
+      "name": "pStash",
+      "discipline": "biology",
+      "repoPath": "../pStash",
+      "repoUrl": "https://github.com/jameshyojaelee/pStash.git",
+      "distIosPath": "../pStash/apps/web/dist-ios",
+      "pluginCrate": "tauri-plugin-pstash",
+      "pluginPath": "../pStash/packages/tauri-plugin-pstash",
+      "cargoFeature": "studio-pstash",
+      "urlScheme": "pstash",
+      "buildCommand": "npm run build:ios-module"
+    },
+    {
+      "slug": "flowcyto",
+      "name": "FlowCyto",
+      "discipline": "biology",
+      "repoPath": "../FlowCyto",
+      "repoUrl": "https://github.com/jameshyojaelee/FlowCyto.git",
+      "distIosPath": "../FlowCyto/apps/web/dist-ios",
+      "pluginCrate": "tauri-plugin-flowcyto",
+      "pluginPath": "../FlowCyto/crates/tauri-plugin-flowcyto",
+      "cargoFeature": "studio-flowcyto",
+      "urlScheme": "flowcyto",
+      "buildCommand": "npm run build:ios-module"
+    },
+    {
+      "slug": "pixelogy",
+      "name": "Pixelogy",
+      "discipline": "biology",
+      "repoPath": "../Pixelogy",
+      "repoUrl": "https://github.com/jameshyojaelee/Pixelogy.git",
+      "distIosPath": "../Pixelogy/apps/web/dist-ios",
+      "pluginCrate": "tauri-plugin-pixelogy",
+      "pluginPath": "../Pixelogy/crates/tauri-plugin-pixelogy",
+      "cargoFeature": "studio-pixelogy",
+      "urlScheme": "pixelogy",
+      "customProtocol": "bioimg",
+      "buildCommand": "npm run build:ios-module"
+    },
+    {
+      "slug": "bondsmith",
+      "name": "BondSmith",
+      "discipline": "chemistry",
+      "repoPath": "../BondSmith",
+      "repoUrl": "https://github.com/jameshyojaelee/BondSmith.git",
+      "distIosPath": "../BondSmith/apps/desktop/dist-ios",
+      "pluginCrate": "tauri-plugin-bondsmith",
+      "pluginPath": "../BondSmith/crates/tauri-plugin-bondsmith",
+      "cargoFeature": "studio-bondsmith",
+      "urlScheme": "bondsmith",
+      "xcframework": "../BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework",
+      "buildCommand": "npm run build:ios-module"
+    },
+    {
+      "slug": "sigcurve",
+      "name": "SigCurve",
+      "discipline": "analysis",
+      "repoPath": "../SigCurve",
+      "repoUrl": "https://github.com/jameshyojaelee/SigCurve.git",
+      "distIosPath": "../SigCurve/apps/web/dist-ios",
+      "pluginCrate": "tauri-plugin-sigcurve",
+      "pluginPath": "../SigCurve/crates/tauri-plugin-sigcurve",
+      "cargoFeature": "studio-sigcurve",
+      "urlScheme": "sigcurve",
+      "buildCommand": "npm run build:ios-module"
+    },
+    {
+      "slug": "figsmith",
+      "name": "FigSmith",
+      "discipline": "analysis",
+      "repoPath": "../FigSmith",
+      "repoUrl": "https://github.com/jameshyojaelee/FigSmith.git",
+      "distIosPath": "../FigSmith/apps/web/dist-ios",
+      "pluginCrate": "tauri-plugin-figsmith",
+      "pluginPath": "../FigSmith/crates/tauri-plugin-figsmith",
+      "cargoFeature": "studio-figsmith",
+      "urlScheme": "figsmith",
+      "customProtocol": "figasset",
+      "odrPacks": ["figsmith-icons-full"],
+      "buildCommand": "npm run build:ios-module"
+    }
+  ]
+}

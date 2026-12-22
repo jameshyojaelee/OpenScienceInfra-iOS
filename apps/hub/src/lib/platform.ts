@@ -1,0 +1,165 @@
+import {
+  listenOsiEvent,
+  osiPlatform,
+  type HandoffPayload,
+  type HapticStyle,
+  type OsiSystemInfo,
+  type PickedFile,
+} from '@osi/mobile-kit';
+import { MOCK_HANDOFFS, MOCK_VAULT_FILES } from './mockData';
+import { baseName, extensionCandidates } from './routing';
+
+export type PlatformMode = 'native' | 'preview';
+
+/** Payload of the host's `osi:open-file` event (`OpenFileEventPayload` in src-tauri/src/lib.rs). */
+export interface OpenFileEvent {
+  path: string;
+  extension: string;
+  targetStudio?: string | null;
+}
+
+/**
+ * The subset of the shared `plugin:osi-platform|*` surface the Hub uses, with a
+ * browser-preview implementation so `npm run dev:hub` and Playwright work outside Tauri.
+ */
+export interface HubPlatform {
+  readonly mode: PlatformMode;
+  getSystemInfo(): Promise<OsiSystemInfo>;
+  setStrictOffline(enabled: boolean): Promise<boolean>;
+  /** Resolves `[]` when the user cancels. */
+  pickFiles(extensions: string[]): Promise<PickedFile[]>;
+  /** Resolves `null` when the user cancels. */
+  pickFolder(): Promise<PickedFile | null>;
+  listHandoffs(): Promise<HandoffPayload[]>;
+  vaultList(): Promise<PickedFile[]>;
+  haptic(style?: HapticStyle): void;
+  onHandoffReceived(handler: () => void): () => void;
+  onOpenFile(handler: (event: OpenFileEvent) => void): () => void;
+}
+
+/** True only when a Tauri IPC `invoke` is reachable (the kit's own check is not exported). */
+export function hasNativeBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke);
+}
+
+/** Wrap the async `listenOsiEvent` so callers get a synchronous unsubscribe. */
+function subscribe<T>(eventName: string, handler: (payload: T) => void): () => void {
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listenOsiEvent<T>(eventName, handler)
+    .then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    })
+    .catch(() => {});
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
+}
+
+export function createNativePlatform(): HubPlatform {
+  return {
+    mode: 'native',
+    getSystemInfo: () => osiPlatform.getSystemInfo(),
+    setStrictOffline: (enabled) => osiPlatform.setStrictOffline(enabled),
+    pickFiles: async (extensions) => (await osiPlatform.pickFiles(extensions, true)) ?? [],
+    pickFolder: () => osiPlatform.pickFolder('hub-import'),
+    listHandoffs: () => osiPlatform.listHandoffs(),
+    vaultList: () => osiPlatform.vaultList(),
+    haptic: (style = 'selection') => {
+      void osiPlatform.triggerHaptic(style);
+    },
+    onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
+    onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),
+  };
+}
+
+const PREVIEW_OFFLINE_KEY = 'osi.hub.strictOffline';
+
+function readPreviewOffline(): boolean {
+  try {
+    return window.localStorage.getItem(PREVIEW_OFFLINE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Opens a hidden `<input type="file">`; resolves `[]` on cancel. */
+function browserPick(options: { directory: boolean; accept?: string }): Promise<File[]> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    if (options.accept) input.accept = options.accept;
+    if (options.directory) input.setAttribute('webkitdirectory', '');
+    input.style.display = 'none';
+    let settled = false;
+    const finish = (files: File[]) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(files);
+    };
+    input.addEventListener('change', () => finish(Array.from(input.files ?? [])));
+    input.addEventListener('cancel', () => finish([]));
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+function toPreviewFile(name: string, sizeBytes: number): PickedFile {
+  const candidates = extensionCandidates(name);
+  return {
+    path: `preview://${name}`,
+    name,
+    extension: candidates[candidates.length - 1] ?? '',
+    sizeBytes,
+  };
+}
+
+export function createPreviewPlatform(): HubPlatform {
+  return {
+    mode: 'preview',
+    getSystemInfo: async () => ({
+      deviceClass: 'desktop',
+      osVersion: 'browser-preview',
+      memoryTierMb: 4096,
+      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      vaultRoot: 'OSI-Vault',
+      strictOffline: readPreviewOffline(),
+      applePencilSupported: false,
+    }),
+    setStrictOffline: async (enabled) => {
+      try {
+        window.localStorage.setItem(PREVIEW_OFFLINE_KEY, enabled ? '1' : '0');
+      } catch {
+        /* storage unavailable: keep in-memory state only */
+      }
+      return enabled;
+    },
+    pickFiles: async (extensions) => {
+      const accept = extensions.map((e) => `.${e}`).join(',');
+      const files = await browserPick({ directory: false, accept });
+      return files.map((f) => toPreviewFile(f.name, f.size));
+    },
+    pickFolder: async () => {
+      const files = await browserPick({ directory: true });
+      if (files.length === 0) return null;
+      const rel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
+      const folder = rel.split('/')[0] || baseName(files[0]?.name ?? 'Folder');
+      const total = files.reduce((sum, f) => sum + f.size, 0);
+      return toPreviewFile(folder, total);
+    },
+    listHandoffs: async () => MOCK_HANDOFFS.map((h) => ({ ...h })),
+    vaultList: async () => MOCK_VAULT_FILES.map((f) => ({ ...f })),
+    haptic: () => {},
+    onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
+    onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),
+  };
+}
+
+export function createHubPlatform(): HubPlatform {
+  return hasNativeBridge() ? createNativePlatform() : createPreviewPlatform();
+}

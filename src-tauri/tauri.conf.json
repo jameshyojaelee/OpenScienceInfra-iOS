@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Open Science Infra",
+  "version": "0.1.0",
+  "identifier": "com.openscienceinfra.app",
+  "build": {
+    "beforeDevCommand": "npm run dev:hub",
+    "devUrl": "http://localhost:5180",
+    "beforeBuildCommand": "npm run sync:studios && npm run build:hub",
+    "frontendDist": "../apps/hub/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' tauri://localhost https://tauri.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; media-src 'self' blob: data:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost https://eutils.ncbi.nlm.nih.gov https://blast.ncbi.nlm.nih.gov https://www.addgene.org https://rest.uniprot.org https://rest.ensembl.org https://data.rcsb.org https://alphafold.ebi.ac.uk https://api.notion.com https://api.openai.com https://api.anthropic.com https://generativelanguage.googleapis.com"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "category": "Education",
+    "shortDescription": "Open infrastructure for all of science — 6 offline-first scientific studios in one iOS & iPadOS app.",
+    "copyright": "MIT License - Open Science Infra",
+    "iOS": {
+      "minimumSystemVersion": "16.0"
+    }
+  }
+}

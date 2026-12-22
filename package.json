@@ -1,0 +1,30 @@
+{
+  "name": "openscienceinfra-ios",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Unified Tauri v2 iOS & iPadOS host for the Open Science Infra scientific software suite",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "sync:studios": "node scripts/sync-studios.mjs",
+    "sync:studios:strict": "node scripts/sync-studios.mjs --strict",
+    "dev:hub": "npm run dev --workspace=@osi/hub",
+    "build:hub": "npm run build --workspace=@osi/hub",
+    "build:pwa": "npm run sync:studios:strict && npm run build:hub",
+    "deploy:pwa": "npm run build:pwa && npx wrangler pages deploy apps/hub/dist --project-name openscienceinfra-app",
+    "build:kit": "npm run build --workspace=@osi/mobile-kit",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check:ios-rust": "cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios",
+    "check:ios-sim-rust": "cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios-sim"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

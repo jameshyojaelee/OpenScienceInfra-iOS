@@ -1,0 +1,62 @@
+[workspace]
+
+[package]
+name = "openscienceinfra-ios"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Unified Tauri v2 iOS & iPadOS host for the Open Science Infra scientific suite"
+
+[lib]
+name = "openscienceinfra_ios_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri-plugin-osi-platform = { path = "../plugins/tauri-plugin-osi-platform" }
+
+# Optional studio plugins enabled incrementally as each studio repo lands its crate.
+# Adding App #7+ is literally 1 dependency line here + 1 `.plugin(...)` line in `src/lib.rs`.
+tauri-plugin-pstash = { path = "../../pStash/packages/tauri-plugin-pstash", optional = true }
+tauri-plugin-flowcyto = { path = "../../FlowCyto/crates/tauri-plugin-flowcyto", optional = true }
+tauri-plugin-pixelogy = { path = "../../Pixelogy/crates/tauri-plugin-pixelogy", optional = true }
+tauri-plugin-bondsmith = { path = "../../BondSmith/crates/tauri-plugin-bondsmith", optional = true }
+tauri-plugin-sigcurve = { path = "../../SigCurve/crates/tauri-plugin-sigcurve", optional = true }
+tauri-plugin-figsmith = { path = "../../FigSmith/crates/tauri-plugin-figsmith", optional = true }
+
+[features]
+default = ["all-studios"]
+all-studios = [
+  "studio-pstash",
+  "studio-flowcyto",
+  "studio-pixelogy",
+  "studio-bondsmith",
+  "studio-sigcurve",
+  "studio-figsmith",
+]
+studio-pstash = ["dep:tauri-plugin-pstash"]
+studio-flowcyto = ["dep:tauri-plugin-flowcyto"]
+studio-pixelogy = ["dep:tauri-plugin-pixelogy"]
+studio-bondsmith = ["dep:tauri-plugin-bondsmith"]
+studio-sigcurve = ["dep:tauri-plugin-sigcurve"]
+studio-figsmith = ["dep:tauri-plugin-figsmith"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+opt-level = "z"

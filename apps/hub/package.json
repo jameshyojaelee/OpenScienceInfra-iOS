@@ -1,0 +1,39 @@
+{
+  "name": "@osi/hub",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Open Science Infra iOS & iPadOS Hub Launcher",
+  "scripts": {
+    "ensure:studios": "node ./scripts/ensure-studios.mjs",
+    "predev": "node ./scripts/ensure-studios.mjs",
+    "dev": "vite",
+    "prebuild": "node ./scripts/ensure-studios.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 5181",
+    "pretypecheck": "node ./scripts/ensure-studios.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "node ./scripts/ensure-studios.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@osi/mobile-kit": "0.1.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "jsdom": "^26.1.0",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.2",
+    "vitest": "^3.1.3"
+  }
+}

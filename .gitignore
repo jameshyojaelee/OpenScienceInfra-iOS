@@ -1,0 +1,14 @@
+node_modules/
+target/
+dist/
+.wrangler/
+apps/hub/dist/
+apps/hub/public/studios/
+apps/hub/src/generated/
+src-tauri/generated/
+src-tauri/gen/
+.DS_Store
+*.ipa
+*.xcarchive
+*.mobileprovision
+*.p12

@@ -1,0 +1,29 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Grants every `plugin:osi-platform|*` command from STUDIO_CONTRACT.md section 4 to the
+webviews the host capability lists (the hub and every studio webview).
+"""
+permissions = [
+  "allow-get-system-info",
+  "allow-set-strict-offline",
+  "allow-pick-files",
+  "allow-pick-folder",
+  "allow-save-or-share-file",
+  "allow-vault-list",
+  "allow-vault-read-bytes",
+  "allow-vault-write-bytes",
+  "allow-write-clipboard-multi-uti",
+  "allow-capture-lab-image",
+  "allow-video-export-probe",
+  "allow-video-export-start",
+  "allow-video-export-push-frame",
+  "allow-video-export-finish",
+  "allow-video-export-cancel",
+  "allow-create-handoff",
+  "allow-consume-handoff",
+  "allow-list-handoffs",
+  "allow-trigger-haptic",
+  "allow-ensure-odr-pack",
+]

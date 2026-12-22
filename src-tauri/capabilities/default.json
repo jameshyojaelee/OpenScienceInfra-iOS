@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "Default capability for Open Science Infra unified iOS & iPadOS host and all 6 mounted studio plugins",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "osi-platform:default",
+    "pstash:default",
+    "flowcyto:default",
+    "pixelogy:default",
+    "bondsmith:default",
+    "sigcurve:default",
+    "figsmith:default"
+  ]
+}
