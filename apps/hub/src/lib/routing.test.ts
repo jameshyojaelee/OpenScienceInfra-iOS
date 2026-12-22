@@ -4,6 +4,7 @@ import {
   extensionCandidates,
   LAUNCH_PARAM_FILE,
   LAUNCH_PARAM_HANDOFF,
+  normalizeNavigationUrlForRuntime,
   openStudio,
   routeFileToStudio,
 } from './routing';
@@ -108,5 +109,15 @@ describe('studio launch URL generation', () => {
     expect(openStudio('pstash', pending, { filePath: 'a.dna' }, navigate).status).toBe('pending');
     expect(openStudio('nope', pending, {}, navigate)).toEqual({ status: 'unknown', slug: 'nope' });
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('strips /index.html in PWA mode to avoid Cloudflare Pages 308 redirects, while keeping it for native Tauri', () => {
+    expect(normalizeNavigationUrlForRuntime('./studios/sigcurve/index.html', false)).toBe('./studios/sigcurve/');
+    expect(normalizeNavigationUrlForRuntime('./studios/sigcurve/index.html?handoff=h_1', false)).toBe(
+      './studios/sigcurve/?handoff=h_1',
+    );
+    expect(normalizeNavigationUrlForRuntime('./studios/sigcurve/index.html', true)).toBe(
+      './studios/sigcurve/index.html',
+    );
   });
 });

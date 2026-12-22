@@ -3,10 +3,9 @@
   "short_name": "OSI Lab",
   "description": "Open infrastructure for all of science — 6 offline-first scientific studios in one iPadOS, iOS & web app.",
   "id": "/",
-  "start_url": "/?source=pwa",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#050608",
   "theme_color": "#050608",
@@ -26,11 +25,11 @@
     }
   ],
   "shortcuts": [
-    { "name": "pStash", "short_name": "pStash", "url": "/studios/pstash/index.html" },
-    { "name": "FlowCyto", "short_name": "FlowCyto", "url": "/studios/flowcyto/index.html" },
-    { "name": "Pixelogy", "short_name": "Pixelogy", "url": "/studios/pixelogy/index.html" },
-    { "name": "BondSmith", "short_name": "BondSmith", "url": "/studios/bondsmith/index.html" },
-    { "name": "SigCurve", "short_name": "SigCurve", "url": "/studios/sigcurve/index.html" },
-    { "name": "FigSmith", "short_name": "FigSmith", "url": "/studios/figsmith/index.html" }
+    { "name": "pStash", "short_name": "pStash", "url": "/studios/pstash/" },
+    { "name": "FlowCyto", "short_name": "FlowCyto", "url": "/studios/flowcyto/" },
+    { "name": "Pixelogy", "short_name": "Pixelogy", "url": "/studios/pixelogy/" },
+    { "name": "BondSmith", "short_name": "BondSmith", "url": "/studios/bondsmith/" },
+    { "name": "SigCurve", "short_name": "SigCurve", "url": "/studios/sigcurve/" },
+    { "name": "FigSmith", "short_name": "FigSmith", "url": "/studios/figsmith/" }
   ]
 }

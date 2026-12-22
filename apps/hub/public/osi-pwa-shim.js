@@ -22,7 +22,7 @@
   var PRIVACY_KEY_PREFIX = 'osi:privacy-tier:';
 
   var path = window.location.pathname || '/';
-  var match = path.match(/\/studios\/([a-z0-9_-]+)\//i);
+  var match = path.match(/\/studios\/([a-z0-9_-]+)(?:\/|$)/i);
   var slug = match ? match[1].toLowerCase() : 'hub';
   var params = new URLSearchParams(window.location.search || '');
   var isPad =
@@ -680,7 +680,7 @@
     returnToHub: function () {
       document.documentElement.style.transition = 'opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)';
       document.documentElement.style.opacity = '0';
-      setTimeout(function () { window.location.href = '/index.html'; }, 120);
+      setTimeout(function () { window.location.href = '/'; }, 120);
     },
     openStudio: async function (targetSlug, options) {
       var qs = new URLSearchParams();
@@ -690,7 +690,7 @@
       document.documentElement.style.transition = 'opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)';
       document.documentElement.style.opacity = '0';
       setTimeout(function () {
-        window.location.href = '/studios/' + encodeURIComponent(targetSlug) + '/index.html' + suffix;
+        window.location.href = '/studios/' + encodeURIComponent(targetSlug) + '/' + suffix;
       }, 120);
     },
   });
@@ -740,6 +740,17 @@
     requestAnimationFrame(function () {
       document.documentElement.style.transition = 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)';
       document.documentElement.style.opacity = '1';
+    });
+  }
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .then(function (reg) {
+          if (reg && typeof reg.update === 'function') reg.update().catch(function () {});
+        })
+        .catch(function () {});
     });
   }
 })();

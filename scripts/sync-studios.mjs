@@ -19,7 +19,15 @@ const HUB_STUDIOS_DIR = path.join(ROOT, 'apps', 'hub', 'public', 'studios');
 const GENERATED_JSON = path.join(ROOT, 'apps', 'hub', 'src', 'generated', 'studios.json');
 const CHUNK_MANIFEST_JSON = path.join(ROOT, 'apps', 'hub', 'public', 'chunk-manifest.json');
 const DOC_TYPES_JSON = path.join(ROOT, 'src-tauri', 'generated', 'osi-document-types.json');
-const PWA_SHIM_TAG = '<script src="/osi-pwa-shim.js"></script>';
+const PWA_HEAD_TAGS = [
+  '<meta name="mobile-web-app-capable" content="yes" />',
+  '<meta name="apple-mobile-web-app-capable" content="yes" />',
+  '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />',
+  '<meta name="apple-mobile-web-app-title" content="Open Science Infra" />',
+  '<link rel="manifest" href="/manifest.webmanifest" />',
+  '<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />',
+  '<script src="/osi-pwa-shim.js"></script>',
+].join('\n    ');
 const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024; // Keep every file < 20 MiB (Cloudflare Pages 25 MiB cap)
 const CHUNK_SIZE_BYTES = 18 * 1024 * 1024;
 
@@ -119,8 +127,8 @@ function injectPwaShimIntoEntry(studioDir, entryFile) {
   const html = fs.readFileSync(htmlPath, 'utf8');
   if (html.includes('/osi-pwa-shim.js')) return;
   const updated = html.includes('<head>')
-    ? html.replace('<head>', `<head>\n    ${PWA_SHIM_TAG}`)
-    : `${PWA_SHIM_TAG}\n${html}`;
+    ? html.replace('<head>', `<head>\n    ${PWA_HEAD_TAGS}`)
+    : `${PWA_HEAD_TAGS}\n${html}`;
   fs.writeFileSync(htmlPath, updated);
 }
 

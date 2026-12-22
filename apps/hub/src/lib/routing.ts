@@ -118,8 +118,18 @@ export type LaunchResult =
 
 export type Navigate = (url: string) => void;
 
+/**
+ * On Cloudflare Pages (Web/PWA mode, without native Tauri), `/index.html` triggers a 308
+ * redirect to `/`, which causes iOS Safari Standalone PWAs to fail under a Service Worker.
+ */
+export function normalizeNavigationUrlForRuntime(url: string, isNativeTauri: boolean): string {
+  if (isNativeTauri) return url;
+  return url.replace(/\/index\.html(?=[?#]|$)/i, '/');
+}
+
 export const defaultNavigate: Navigate = (url) => {
-  window.location.assign(url);
+  const isNativeTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  window.location.assign(normalizeNavigationUrlForRuntime(url, isNativeTauri));
 };
 
 /**
