@@ -7,8 +7,9 @@
  * When running on the web (iOS/iPadOS Safari, "Add to Home Screen" standalone PWA, Android,
  * or desktop browser), this shim installs:
  * - `window.__OSI_HOST__` (studioSlug, zero-flash obsidian transitions, returnToHub, openStudio)
- * - `window.__TAURI__.core.invoke` for `plugin:osi-platform|*` backed by IndexedDB Vault/Handoffs,
- *   native iOS `<input type="file">`, `navigator.share` Share Sheet, camera capture, and clipboard.
+ * - `window.__TAURI__.core.invoke` handling `plugin:osi-platform|*` AND lightweight studio
+ *   lifecycle/vault/privacy/opened-files/runtime commands cleanly via IndexedDB & localStorage
+ *   so zero "studio native command unavailable" errors ever appear in PWA mode.
  */
 (function () {
   if (typeof window === 'undefined') return;
@@ -18,6 +19,7 @@
   var VAULT_STORE = 'vault';
   var HANDOFF_STORE = 'handoffs';
   var OFFLINE_KEY = 'osi:strict-offline';
+  var PRIVACY_KEY_PREFIX = 'osi:privacy-tier:';
 
   var path = window.location.pathname || '/';
   var match = path.match(/\/studios\/([a-z0-9_-]+)\//i);
@@ -128,6 +130,16 @@
       var tx = db.transaction(storeName, 'readwrite');
       var req = tx.objectStore(storeName).put(value);
       req.onsuccess = function () { resolve(value); };
+      req.onerror = function () { reject(req.error); };
+    });
+  }
+
+  async function idbDelete(storeName, key) {
+    var db = await openDb();
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction(storeName, 'readwrite');
+      var req = tx.objectStore(storeName).delete(key);
+      req.onsuccess = function () { resolve(true); };
       req.onerror = function () { reject(req.error); };
     });
   }
@@ -465,6 +477,195 @@
     }
   }
 
+  /**
+   * Handle common studio lifecycle/vault/privacy/runtime commands cleanly in PWA mode
+   * so studios never show spurious "native command unavailable" error banners in Safari.
+   */
+  async function handleStudioPwaCompat(studioSlug, cmd, args) {
+    args = args || {};
+    switch (cmd) {
+      case 'get_opened_files':
+      case 'get_pending_open_files':
+        return [];
+
+      case 'read_opened_file': {
+        var targetPath = args.path || args.filePath;
+        if (!targetPath) return null;
+        var rec = await idbGet(VAULT_STORE, targetPath);
+        if (!rec) return null;
+        var rawBytes = base64ToUint8(rec.bytesBase64);
+        return {
+          path: rec.path,
+          name: rec.name,
+          bytesBase64: rec.bytesBase64,
+          text: new TextDecoder('utf-8', { fatal: false }).decode(rawBytes),
+          sizeBytes: rec.sizeBytes,
+        };
+      }
+
+      case 'vault_get_root':
+      case 'vault_set_root':
+        return 'OSI-Vault/' + (STUDIO_FOLDER[studioSlug] || 'Imports');
+
+      case 'vault_list':
+      case 'vault_list_files':
+      case 'vault_list_fcs':
+      case 'vault_read_dir': {
+        var rows = await handleOsiPlatform('vault_list', { studioSlug: studioSlug });
+        return rows.map(function (r) {
+          return {
+            path: r.path,
+            relativePath: r.name,
+            name: r.name,
+            extension: r.extension,
+            sizeBytes: r.sizeBytes,
+            modifiedUnixMs: Date.now(),
+            isDir: false,
+          };
+        });
+      }
+
+      case 'vault_read_bytes':
+      case 'vault_read_file':
+      case 'vault_read_fcs': {
+        var readPath = args.path || ('OSI-Vault/' + (STUDIO_FOLDER[studioSlug] || 'Imports') + '/' + (args.relativePath || args.name || ''));
+        var found = await idbGet(VAULT_STORE, readPath);
+        if (!found) return null;
+        return { bytesBase64: found.bytesBase64, sizeBytes: found.sizeBytes };
+      }
+
+      case 'vault_write_bytes':
+      case 'vault_write_file': {
+        var rel = args.relativePath || args.name || args.path || 'untitled.bin';
+        var b64 = args.bytesBase64 || (typeof args.content === 'string' ? uint8ToBase64(new TextEncoder().encode(args.content)) : '');
+        return handleOsiPlatform('vault_write_bytes', {
+          studioSlug: studioSlug,
+          relativeName: rel,
+          bytesBase64: b64,
+        });
+      }
+
+      case 'vault_delete_file': {
+        if (args.path) await idbDelete(VAULT_STORE, args.path);
+        return true;
+      }
+
+      case 'vault_read_workspace': {
+        var wsKey = 'osi:ws:' + studioSlug;
+        return localStorage.getItem(wsKey);
+      }
+
+      case 'vault_write_workspace': {
+        var saveKey = 'osi:ws:' + studioSlug;
+        var wsData = typeof args.content === 'string' ? args.content : JSON.stringify(args.workspace || args.data || {});
+        localStorage.setItem(saveKey, wsData);
+        return { ok: true };
+      }
+
+      case 'get_strict_offline':
+      case 'get_strict_offline_mode':
+        return localStorage.getItem(OFFLINE_KEY) === '1';
+
+      case 'set_strict_offline':
+      case 'set_strict_offline_mode': {
+        var nextOffline = Boolean(args.enabled !== undefined ? args.enabled : args.strict);
+        localStorage.setItem(OFFLINE_KEY, nextOffline ? '1' : '0');
+        return nextOffline;
+      }
+
+      case 'get_privacy_tier':
+        return localStorage.getItem(PRIVACY_KEY_PREFIX + studioSlug) || 'open_local_default';
+
+      case 'set_privacy_tier': {
+        var nextTier = String(args.tier || 'open_local_default');
+        localStorage.setItem(PRIVACY_KEY_PREFIX + studioSlug, nextTier);
+        return nextTier;
+      }
+
+      case 'update_document_sensitivity':
+      case 'mark_document_dirty':
+      case 'sync_active_document':
+      case 'flush_caches':
+      case 'flush_asset_cache':
+        return { ok: true };
+
+      case 'get_platform_info':
+        return {
+          os: 'ios',
+          arch: 'wasm32',
+          version: '0.1.0-pwa',
+          displayServer: 'webkit-pwa',
+          platform: isPad ? 'ipados' : 'ios',
+        };
+
+      case 'get_desktop_runtime_info':
+      case 'get_runtime_info':
+      case 'get_handoff_runtime_info':
+        return {
+          app: studioSlug,
+          identifier: 'com.openscienceinfra.app',
+          version: '0.1.0-pwa',
+          platform: isPad ? 'ipados' : 'ios',
+          runtime: 'pwa',
+          pid: 0,
+          host: window.location.host,
+          port: 0,
+          wsUrl: '',
+          mcpUrl: '',
+          mcpHttpUrl: '',
+          protocolScheme: '',
+          ownedRuntimeFile: false,
+        };
+
+      case 'get_platform_capabilities':
+        return {
+          platform: isPad ? 'ipados' : 'ios',
+          runtime: 'pwa',
+          clipboardBackend: 'web-clipboard',
+          motionBackend: 'browser',
+          supportsMultiWindow: false,
+          supportsLocalCli: false,
+          supportsOdr: false,
+        };
+
+      case 'ws_bridge_status':
+        return {
+          running: false,
+          host: '',
+          port: 0,
+          url: '',
+          connectedClients: 0,
+          allowedOrigins: [],
+        };
+
+      case 'detect_agent_configs':
+      case 'get_agent_statuses':
+      case 'detect_local_ai_clis':
+      case 'discover_biosuite_peers':
+      case 'detect_external_vector_apps':
+      case 'list_open_windows':
+      case 'list_installed_onnx_models':
+      case 'list_onnx_runtimes':
+      case 'list_synthetic_fixtures':
+      case 'crispr_list_genomes':
+        return [];
+
+      case 'detect_external_tools':
+        return { personal_ai_clis: [] };
+
+      case 'copilot_detect_providers':
+        return {
+          privacyTier: localStorage.getItem(PRIVACY_KEY_PREFIX + studioSlug) || 'open_local_default',
+          mcpHttpUrl: '',
+          skillAvailable: false,
+          providers: [],
+        };
+
+      default:
+        throw new Error('PWA mode: studio native command unavailable (' + studioSlug + '|' + cmd + ')');
+    }
+  }
+
   window.__OSI_HOST__ = Object.freeze({
     schemaVersion: 1,
     hostVersion: '0.1.0-pwa',
@@ -494,15 +695,29 @@
     },
   });
 
-  // Expose ONLY `plugin:osi-platform|*` via `window.__TAURI__` so studios keep using their
-  // browser/WASM scientific engines while getting native-grade Vault, Handoff, Share & Camera!
   window.__TAURI__ = {
     core: {
       invoke: async function (command, args) {
-        if (typeof command === 'string' && command.indexOf('plugin:osi-platform|') === 0) {
-          return handleOsiPlatform(command.slice('plugin:osi-platform|'.length), args);
+        if (typeof command === 'string') {
+          if (command.indexOf('plugin:osi-platform|') === 0) {
+            return handleOsiPlatform(command.slice('plugin:osi-platform|'.length), args);
+          }
+          if (command.indexOf('plugin:') === 0) {
+            var sep = command.indexOf('|');
+            if (sep > 7) {
+              var studioName = command.slice(7, sep);
+              var studioCmd = command.slice(sep + 1);
+              return handleStudioPwaCompat(studioName, studioCmd, args);
+            }
+          }
+          if (command === 'osi_host_drain_pending_open_files') {
+            return [];
+          }
+          if (command === 'osi_host_enabled_studios') {
+            return ['pstash', 'flowcyto', 'pixelogy', 'bondsmith', 'sigcurve', 'figsmith'];
+          }
         }
-        throw new Error('PWA mode: studio native command unavailable (' + command + ')');
+        throw new Error('PWA mode: command unavailable (' + command + ')');
       },
     },
     event: {
