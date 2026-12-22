@@ -8,7 +8,7 @@
  *   such as FigSmith's pack-core-hero.fspack inside both Window and Web Workers.
  */
 
-const CACHE_NAME = 'osi-pwa-v3';
+const CACHE_NAME = 'osi-pwa-v4';
 const CHUNK_CACHE_NAME = 'osi-chunks-v1';
 const CORE_PRECACHE = [
   '/',

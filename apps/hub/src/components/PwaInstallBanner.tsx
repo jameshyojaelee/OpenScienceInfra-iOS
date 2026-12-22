@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { STUDIOS } from '../lib/studios';
 import {
   ArrowDown,
   ArrowUp,
@@ -270,7 +271,7 @@ export function PwaInstallBanner({ install, onPress }: PwaInstallBannerProps) {
             Save OSI Lab to your {install.isMobile ? 'Home Screen' : 'device'}
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-subtle">
-            Full-screen app · all 6 studios work 100% offline.
+            Full-screen app · all {STUDIOS.length} studios work 100% offline.
           </p>
         </div>
         <button
@@ -399,7 +400,7 @@ export function InstallAppSheet({ install }: InstallAppSheetProps) {
             Save OSI Lab to your phone
           </h2>
           <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-subtle">
-            Add it to your Home Screen once—all 6 scientific studios launch full-screen and work offline.
+            Add it to your Home Screen once. All {STUDIOS.length} scientific studios launch full-screen and work offline.
           </p>
 
           {/* 3 benefit pills */}

@@ -72,6 +72,17 @@ const FALLBACK_META = {
     requiresCamera: true,
     requiresVideoExport: false,
   },
+  cytocount: {
+    tagline: 'On-device brightfield and fluorescence cell counting.',
+    replaces: 'Countess 3 FL / manual hemocytometer clickers',
+    accentHex: '#34d399',
+    supportedExtensions: ['tif', 'tiff', 'png', 'jpg', 'jpeg'],
+    handoffIn: ['image/tiff', 'image/png', 'image/jpeg'],
+    handoffOut: ['text/csv', 'image/png', 'application/pdf'],
+    supportsApplePencil: false,
+    requiresCamera: true,
+    requiresVideoExport: false,
+  },
   bondsmith: {
     tagline: 'Publication chemical CAD & 120fps Bruker 1D NMR',
     replaces: 'ChemDraw & MestReNova',
@@ -107,10 +118,13 @@ const FALLBACK_META = {
   },
 };
 
-function copyDirRecursive(src, dest) {
+const STATIC_STUDIO_SKIP_ROOT_FILES = new Set(['sw.js', 'manifest.json', 'manifest.webmanifest']);
+
+function copyDirRecursive(src, dest, skipRootFiles = null) {
   fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(dest, { recursive: true });
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (skipRootFiles && skipRootFiles.has(entry.name)) continue;
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
@@ -121,11 +135,20 @@ function copyDirRecursive(src, dest) {
   }
 }
 
-function injectPwaShimIntoEntry(studioDir, entryFile) {
+function injectPwaShimIntoEntry(studioDir, entryFile, stripStandalonePwaTags = false) {
   const htmlPath = path.join(studioDir, entryFile || 'index.html');
   if (!fs.existsSync(htmlPath)) return;
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  if (html.includes('/osi-pwa-shim.js')) return;
+  let html = fs.readFileSync(htmlPath, 'utf8');
+  if (stripStandalonePwaTags) {
+    html = html
+      .replace(/^\s*<link[^>]+rel=["']manifest["'][^>]*>\r?\n?/gim, '')
+      .replace(/^\s*<link[^>]+rel=["']apple-touch-icon["'][^>]*>\r?\n?/gim, '')
+      .replace(/^\s*<meta[^>]+name=["'](?:mobile-web-app-capable|apple-mobile-web-app-capable|apple-mobile-web-app-status-bar-style|apple-mobile-web-app-title)["'][^>]*>\r?\n?/gim, '');
+  }
+  if (html.includes('/osi-pwa-shim.js')) {
+    fs.writeFileSync(htmlPath, html);
+    return;
+  }
   const updated = html.includes('<head>')
     ? html.replace('<head>', `<head>\n    ${PWA_HEAD_TAGS}`)
     : `${PWA_HEAD_TAGS}\n${html}`;
@@ -203,6 +226,33 @@ for (const studio of lock.studios) {
     splitOversizedAssets(targetDir, studio.slug, chunkManifest);
     bundled = true;
     console.log(`[sync-studios] Synced ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)}`);
+  } else if (studio.staticWeb && fs.existsSync(distDir) && fs.existsSync(path.join(distDir, studio.entry || 'index.html'))) {
+    manifest = {
+      schemaVersion: 1,
+      slug: studio.slug,
+      name: studio.name,
+      version: studio.version ?? '1.0.0',
+      discipline: studio.discipline,
+      tagline: studio.tagline ?? fallback.tagline,
+      replaces: studio.replaces ?? fallback.replaces,
+      accentHex: studio.accentHex ?? fallback.accentHex,
+      icon: studio.icon ?? (fs.existsSync(path.join(distDir, 'icon.svg')) ? 'icon.svg' : null),
+      entry: studio.entry ?? 'index.html',
+      pluginName: studio.pluginName ?? studio.slug,
+      supportedExtensions: studio.supportedExtensions ?? fallback.supportedExtensions,
+      handoffIn: studio.handoffIn ?? fallback.handoffIn,
+      handoffOut: studio.handoffOut ?? fallback.handoffOut,
+      minRamMb: studio.minRamMb ?? 256,
+      supportsApplePencil: studio.supportsApplePencil ?? fallback.supportsApplePencil,
+      requiresCamera: studio.requiresCamera ?? fallback.requiresCamera,
+      requiresVideoExport: studio.requiresVideoExport ?? fallback.requiresVideoExport,
+      odrPacks: studio.odrPacks ?? [],
+    };
+    copyDirRecursive(distDir, targetDir, STATIC_STUDIO_SKIP_ROOT_FILES);
+    injectPwaShimIntoEntry(targetDir, manifest.entry, true);
+    splitOversizedAssets(targetDir, studio.slug, chunkManifest);
+    bundled = true;
+    console.log(`[sync-studios] Synced static web studio ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)}`);
   } else {
     missingCount += 1;
     const msg = `[sync-studios] Pending module build for ${studio.slug} (expected ${path.relative(ROOT, manifestPath)})`;

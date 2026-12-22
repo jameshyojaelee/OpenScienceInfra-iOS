@@ -34,6 +34,7 @@
     pstash: 'Plasmids',
     flowcyto: 'Cytometry',
     pixelogy: 'Imaging',
+    cytocount: 'CellCounts',
     bondsmith: 'Chemistry',
     sigcurve: 'Stats',
     figsmith: 'Figures',
@@ -714,7 +715,7 @@
             return [];
           }
           if (command === 'osi_host_enabled_studios') {
-            return ['pstash', 'flowcyto', 'pixelogy', 'bondsmith', 'sigcurve', 'figsmith'];
+            return ['pstash', 'flowcyto', 'pixelogy', 'cytocount', 'bondsmith', 'sigcurve', 'figsmith'];
           }
         }
         throw new Error('PWA mode: command unavailable (' + command + ')');
@@ -741,6 +742,38 @@
       document.documentElement.style.transition = 'opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)';
       document.documentElement.style.opacity = '1';
     });
+  }
+
+  // Mount a native-feeling "<- Hub" button inside CytoCount's top bar when running under OSI Hub.
+  if (slug === 'cytocount') {
+    var mountCytoCountHubButton = function () {
+      var left = document.querySelector('.topbar-left');
+      if (!left || left.querySelector('[data-osi-hub-return]')) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-secondary';
+      btn.setAttribute('data-osi-hub-return', '1');
+      btn.setAttribute('aria-label', 'Return to Open Science Infra Hub');
+      btn.textContent = '\u2190 Hub';
+      btn.style.flex = '0 0 auto';
+      btn.style.width = 'auto';
+      btn.style.minWidth = '0';
+      btn.style.paddingInline = '8px';
+      btn.style.whiteSpace = 'nowrap';
+      btn.addEventListener('click', function () {
+        if (window.__OSI_HOST__ && typeof window.__OSI_HOST__.returnToHub === 'function') {
+          window.__OSI_HOST__.returnToHub();
+        } else {
+          window.location.href = '/';
+        }
+      });
+      left.insertBefore(btn, left.firstChild);
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', mountCytoCountHubButton, { once: true });
+    } else {
+      mountCytoCountHubButton();
+    }
   }
 
   if ('serviceWorker' in navigator) {

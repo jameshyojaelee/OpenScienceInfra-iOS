@@ -1,7 +1,7 @@
 {
   "name": "Open Science Infra",
   "short_name": "OSI Lab",
-  "description": "Open infrastructure for all of science — 6 offline-first scientific studios in one iPadOS, iOS & web app.",
+  "description": "Open infrastructure for all of science: 7 offline-first scientific studios in one iPadOS, iOS & web app.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -34,6 +34,7 @@
     { "name": "pStash", "short_name": "pStash", "url": "/studios/pstash/" },
     { "name": "FlowCyto", "short_name": "FlowCyto", "url": "/studios/flowcyto/" },
     { "name": "Pixelogy", "short_name": "Pixelogy", "url": "/studios/pixelogy/" },
+    { "name": "CytoCount", "short_name": "CytoCount", "url": "/studios/cytocount/" },
     { "name": "BondSmith", "short_name": "BondSmith", "url": "/studios/bondsmith/" },
     { "name": "SigCurve", "short_name": "SigCurve", "url": "/studios/sigcurve/" },
     { "name": "FigSmith", "short_name": "FigSmith", "url": "/studios/figsmith/" }
