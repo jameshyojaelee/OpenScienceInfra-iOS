@@ -25,6 +25,7 @@ pub mod models;
 pub mod native;
 pub mod platform;
 pub mod settings;
+pub mod svg_firewall;
 pub mod vault;
 pub mod video;
 

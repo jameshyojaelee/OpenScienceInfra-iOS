@@ -21,6 +21,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     error::{Error, Result},
     models::{CreateHandoffInput, HandoffAttachedFile, HandoffPayload},
+    svg_firewall,
     vault::{atomic_write, sanitize_file_name, validate_relative_name, Vault, HANDOFF_FOLDER},
 };
 
@@ -202,43 +203,12 @@ fn infer_payload_contract(mime_type: &str, file_name: &str) -> &'static str {
     }
 }
 
-/// Serializes any JSON value canonically: object keys sorted bytewise at every depth, no
-/// whitespace. Independent of whether `serde_json`'s `preserve_order` feature is enabled
-/// somewhere else in the dependency graph.
+/// Serializes any JSON value canonically per RFC 8785 (JCS): keys sorted per UTF-16 code unit,
+/// no insignificant whitespace, and ECMAScript/JCS number serialization (`1.0` -> `1`, `7.0` -> `7`),
+/// matching `OpenScienceInfra/crates/osi-core/src/canonical.rs` byte-for-byte.
 pub fn canonical_json(value: &Value) -> String {
-    let mut out = String::new();
-    write_canonical(value, &mut out);
-    out
-}
-
-fn write_canonical(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).expect("string serialization"));
-                out.push(':');
-                write_canonical(&map[key.as_str()], out);
-            }
-            out.push('}');
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical(item, out);
-            }
-            out.push(']');
-        }
-        scalar => out.push_str(&serde_json::to_string(scalar).expect("scalar serialization")),
-    }
+    serde_json_canonicalizer::to_string(value)
+        .expect("RFC 8785 canonical serialization of valid serde_json::Value")
 }
 
 /// Studio identifiers in handoffs: `[a-z0-9][a-z0-9-]{0,63}` (`hub` is allowed as a source).
@@ -567,12 +537,45 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
     }
 
     let payload_sha256 = sha256_hex(&bytes);
-    let payload_contract = input
+    let explicit_contract = input.payload_contract.is_some();
+    let mut payload_contract = input
         .payload_contract
         .unwrap_or_else(|| infer_payload_contract(&input.mime_type, &file_name).to_string());
     let clean_sha256 = if payload_contract.starts_with("osi.panel.svg") {
-        Some(input.clean_sha256.unwrap_or_else(|| payload_sha256.clone()))
+        let sanitized = svg_firewall::sanitize_svg(&bytes)?;
+        if !sanitized.dropped_visuals.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "SVG uses features the firewall cannot keep: {}",
+                sanitized.dropped_visuals.join(", ")
+            )));
+        }
+        if sanitized.has_raster && payload_contract == "osi.panel.svg/1" {
+            if explicit_contract {
+                return Err(Error::InvalidArgument(
+                    "SVG embeds pixels; use osi.panel.svg-raster/1".into(),
+                ));
+            }
+            payload_contract = "osi.panel.svg-raster/1".to_string();
+        }
+        if let Some(provided) = input.clean_sha256 {
+            if provided != sanitized.clean_sha256 {
+                return Err(Error::InvalidArgument(format!(
+                    "cleanSha256 mismatch: caller supplied {provided}, sanitized SVG is {}",
+                    sanitized.clean_sha256
+                )));
+            }
+            Some(provided)
+        } else {
+            Some(sanitized.clean_sha256)
+        }
     } else {
+        if let Some(provided) = &input.clean_sha256 {
+            if provided != &payload_sha256 {
+                return Err(Error::InvalidArgument(format!(
+                    "cleanSha256 must match rawSha256 for non-SVG handoffs (expected {payload_sha256}, got {provided})"
+                )));
+            }
+        }
         input.clean_sha256
     };
 
@@ -782,8 +785,13 @@ mod tests {
         assert_eq!(created.to_app.as_deref(), Some("figsmith"));
         assert_eq!(created.file_name, "pUC19.svg");
         assert_eq!(created.size_bytes, 6);
+        let expected_clean = svg_firewall::sanitize_svg(b"<svg/>").unwrap().clean_sha256;
         assert_eq!(created.raw_sha256.as_deref(), Some(sha256_hex(b"<svg/>").as_str()));
-        assert_eq!(created.clean_sha256.as_deref(), Some(sha256_hex(b"<svg/>").as_str()));
+        assert_eq!(created.clean_sha256.as_deref(), Some(expected_clean.as_str()));
+        assert_ne!(
+            created.raw_sha256, created.clean_sha256,
+            "cleanSha256 must reflect sanitized canonical SVG, not blindly alias rawSha256"
+        );
         assert!(created
             .artifact_id
             .as_deref()
@@ -860,8 +868,9 @@ mod tests {
         assert_eq!(parsed["fromApp"], "pstash");
         assert_eq!(parsed["toApp"], "figsmith");
         assert_eq!(parsed["payloadContract"], "osi.panel.svg/1");
+        let expected_clean = svg_firewall::sanitize_svg(b"<svg/>").unwrap().clean_sha256;
         assert_eq!(parsed["rawSha256"], sha256_hex(b"<svg/>"));
-        assert_eq!(parsed["cleanSha256"], sha256_hex(b"<svg/>"));
+        assert_eq!(parsed["cleanSha256"], expected_clean);
         assert!(parsed["provenance"]["sourceSha256"].is_string());
         assert!(parsed["provenance"]["rawInputSha256s"].is_array());
         // Round-trips strictly through deny_unknown_fields struct
@@ -976,24 +985,89 @@ mod tests {
 
     #[test]
     fn canonical_json_sorts_and_compacts() {
-        let v = json!({"b": [3, {"d": null, "c": true}], "a": "x\"y", "aa": 1.5});
+        let v = json!({"b": [3, {"d": null, "c": true}], "a": "x\"y", "aa": 1.5, "int_float": 7.0});
         assert_eq!(
             canonical_json(&v),
-            r#"{"a":"x\"y","aa":1.5,"b":[3,{"c":true,"d":null}]}"#
+            r#"{"a":"x\"y","aa":1.5,"b":[3,{"c":true,"d":null}],"int_float":7}"#
         );
+    }
+
+    #[test]
+    fn envelope_v2_rfc8785_integral_floats_and_sanitized_svg_clean_sha256() {
+        let (_d, v) = vault();
+        let pretty_svg = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- pretty formatted -->\n<svg viewBox=\"0 0 100 100\">\n  <script>alert(1)</script>\n  <rect x=\"0\" y=\"0\" width=\"10\" height=\"10\" fill=\"#0072B2\" />\n</svg>\n";
+        let mut inp = input("figsmith", "panel_a.svg", pretty_svg);
+        inp.payload_contract = Some("osi.panel.svg/1".into());
+        inp.calibration = Some(json!({
+            "status": "measured",
+            "umPerPx": 1.0,
+            "renderedWidthPx": 100,
+            "renderedHeightPx": 100,
+            "umPerExportedPx": 2.0
+        }));
+        inp.style_contract = Some(json!({
+            "paletteId": "okabe-ito",
+            "fontFloorPt": 7.0,
+            "journalPreset": "nature"
+        }));
+
+        let created = create(&v, inp).unwrap();
+        let sanitized = svg_firewall::sanitize_svg(pretty_svg).unwrap();
+        assert_eq!(created.raw_sha256.as_deref(), Some(sanitized.raw_sha256.as_str()));
+        assert_eq!(created.clean_sha256.as_deref(), Some(sanitized.clean_sha256.as_str()));
+        assert_ne!(
+            created.raw_sha256, created.clean_sha256,
+            "pretty/script-bearing SVG must have distinct rawSha256 and sanitized cleanSha256"
+        );
+        assert!(!sanitized.clean.contains("<script"));
+
+        let env_raw = fs::read_to_string(
+            v.root()
+                .join("Handoff")
+                .join(&created.handoff_id)
+                .join(ENVELOPE_NAME),
+        )
+        .unwrap();
+        // RFC 8785: integral floats MUST serialize without `.0`
+        assert!(env_raw.contains(r#""umPerPx":1"#), "got: {env_raw}");
+        assert!(env_raw.contains(r#""umPerExportedPx":2"#), "got: {env_raw}");
+        assert!(env_raw.contains(r#""fontFloorPt":7"#), "got: {env_raw}");
+        assert!(!env_raw.contains("1.0"), "unexpected 1.0 in {env_raw}");
+        assert!(!env_raw.contains("7.0"), "unexpected 7.0 in {env_raw}");
+        // Must match serde_json_canonicalizer byte-for-byte on re-parse (accept_handoff check)
+        let reparsed: Value = serde_json::from_str(&env_raw).unwrap();
+        assert_eq!(
+            serde_json_canonicalizer::to_string(&reparsed).unwrap(),
+            env_raw
+        );
+
+        // Unsupported visual feature (<switch>) must be refused
+        let bad_svg = b"<svg viewBox=\"0 0 10 10\"><switch><rect width=\"5\" height=\"5\"/></switch></svg>";
+        assert!(create(&v, input("figsmith", "bad.svg", bad_svg)).is_err());
+
+        // Raster-embedded SVG rejected under osi.panel.svg/1, accepted under osi.panel.svg-raster/1
+        let raster_svg = b"<svg viewBox=\"0 0 10 10\"><image href=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==\" width=\"10\" height=\"10\"/></svg>";
+        let mut bad_raster = input("figsmith", "density.svg", raster_svg);
+        bad_raster.payload_contract = Some("osi.panel.svg/1".into());
+        assert!(create(&v, bad_raster).is_err());
+
+        let mut ok_raster = input("figsmith", "density.svg", raster_svg);
+        ok_raster.payload_contract = Some("osi.panel.svg-raster/1".into());
+        let ok_res = create(&v, ok_raster).unwrap();
+        assert_eq!(ok_res.payload_contract.as_deref(), Some("osi.panel.svg-raster/1"));
     }
 
     #[test]
     fn handoffs_survive_vault_relocation() {
         // iOS moves the app container between updates; absolute paths must be rebuilt.
         let (d, v) = vault();
-        let created = create(&v, input("figsmith", "a.svg", b"abc")).unwrap();
+        let created = create(&v, input("figsmith", "a.svg", b"<svg/>")).unwrap();
         let moved_root = d.path().join("NewContainer/OSI-Vault");
         fs::create_dir_all(moved_root.parent().unwrap()).unwrap();
         fs::rename(v.root(), &moved_root).unwrap();
         let moved = Vault::open(&moved_root).unwrap();
         let (payload, bytes) = consume(&moved, &created.handoff_id).unwrap();
-        assert_eq!(bytes, b"abc");
+        assert_eq!(bytes, b"<svg/>");
         assert!(Path::new(&payload.file_path).starts_with(moved.root()));
     }
 
@@ -1015,16 +1089,16 @@ mod tests {
         let unknown = uuid::Uuid::new_v4().to_string();
         assert!(matches!(consume(&v, &unknown), Err(Error::NotFound(_))));
 
-        let mut bad = input("figsmith", "a.svg", b"x");
+        let mut bad = input("figsmith", "a.svg", b"<svg/>");
         bad.to_studio = "../figsmith".into();
         assert!(create(&v, bad).is_err());
-        let mut bad = input("figsmith", "a.svg", b"x");
+        let mut bad = input("figsmith", "a.svg", b"<svg/>");
         bad.mime_type = "svg".into();
         assert!(create(&v, bad).is_err());
-        let mut bad = input("figsmith", "a.svg", b"x");
+        let mut bad = input("figsmith", "a.svg", b"<svg/>");
         bad.metadata = Some(json!([1, 2]));
         assert!(create(&v, bad).is_err());
-        let mut bad = input("figsmith", "a.svg", b"x");
+        let mut bad = input("figsmith", "a.svg", b"<svg/>");
         bad.bytes_base64 = "***".into();
         assert!(matches!(create(&v, bad), Err(Error::Base64(_))));
         assert!(list(&v, None).unwrap().is_empty());
@@ -1033,17 +1107,21 @@ mod tests {
     #[test]
     fn hostile_file_names_stay_inside_the_handoff() {
         let (d, v) = vault();
-        let created = create(&v, input("figsmith", "../../../escape.svg", b"x")).unwrap();
+        let created = create(&v, input("figsmith", "../../../escape.svg", b"<svg/>")).unwrap();
         assert!(!created.file_name.contains('/'));
         assert!(Path::new(&created.file_path)
             .starts_with(v.root().join("Handoff").join(&created.handoff_id)));
         assert!(!d.path().join("escape.svg").exists());
 
-        let clash = create(&v, input("figsmith", "handoff.json", b"{}")).unwrap();
+        let mut clash_in = input("figsmith", "handoff.json", b"{}");
+        clash_in.mime_type = "application/json".into();
+        let clash = create(&v, clash_in).unwrap();
         assert_eq!(clash.file_name, "payload-handoff.json");
         assert_eq!(consume(&v, &clash.handoff_id).unwrap().1, b"{}");
 
-        let clash2 = create(&v, input("figsmith", "envelope.json", b"{}")).unwrap();
+        let mut clash2_in = input("figsmith", "envelope.json", b"{}");
+        clash2_in.mime_type = "application/json".into();
+        let clash2 = create(&v, clash2_in).unwrap();
         assert_eq!(clash2.file_name, "payload-envelope.json");
         assert_eq!(consume(&v, &clash2.handoff_id).unwrap().1, b"{}");
     }
@@ -1051,7 +1129,7 @@ mod tests {
     #[test]
     fn list_orders_newest_first_and_skips_junk() {
         let (_d, v) = vault();
-        let a = create(&v, input("figsmith", "a.svg", b"a")).unwrap();
+        let a = create(&v, input("figsmith", "a.svg", b"<svg/>")).unwrap();
         let mut b_in = input("sigcurve", "b.csv", b"b");
         b_in.mime_type = "text/csv".into();
         let b = create(&v, b_in).unwrap();
@@ -1077,7 +1155,7 @@ mod tests {
     #[test]
     fn tampered_manifest_file_name_is_rejected() {
         let (_d, v) = vault();
-        let created = create(&v, input("figsmith", "a.svg", b"a")).unwrap();
+        let created = create(&v, input("figsmith", "a.svg", b"<svg/>")).unwrap();
         let dir = v.root().join("Handoff").join(&created.handoff_id);
         let mut env: HandoffEnvelopeV2 =
             serde_json::from_slice(&fs::read(dir.join(ENVELOPE_NAME)).unwrap()).unwrap();
