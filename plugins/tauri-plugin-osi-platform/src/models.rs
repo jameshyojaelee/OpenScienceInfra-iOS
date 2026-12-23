@@ -232,11 +232,13 @@ pub struct HandoffAttachedFile {
     pub size_bytes: u64,
 }
 
-/// `createHandoff` input in bridge.ts (supports v1 and `osi-handoff-v2` provenance fields).
+/// `createHandoff` input in bridge.ts (supports v1 `fromStudio`/`toStudio` and v2 `fromApp`/`toApp` + provenance).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateHandoffInput {
+    #[serde(alias = "fromApp")]
     pub from_studio: String,
+    #[serde(alias = "toApp")]
     pub to_studio: String,
     pub mime_type: String,
     pub label: String,
@@ -249,6 +251,8 @@ pub struct CreateHandoffInput {
     #[serde(default)]
     pub clean_sha256: Option<String>,
     #[serde(default)]
+    pub source_sha256: Option<String>,
+    #[serde(default)]
     pub source_uri: Option<String>,
     #[serde(default)]
     pub source_rev: Option<String>,
@@ -259,18 +263,35 @@ pub struct CreateHandoffInput {
     #[serde(default)]
     pub raw_input_sha256s: Option<Vec<String>>,
     #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub design_ref: Option<String>,
+    #[serde(default)]
+    pub calibration: Option<Value>,
+    #[serde(default)]
+    pub style_contract: Option<Value>,
+    #[serde(default)]
     pub attached_files: Option<Vec<HandoffAttachedFile>>,
 }
 
-/// `HandoffPayload` in bridge.ts (plus `sizeBytes`, `consumedAtIso`, and `osi-handoff-v2` provenance).
+/// `HandoffPayload` in bridge.ts (includes `fromStudio`/`toStudio` for v1 JS callers AND
+/// `schemaVersion: "osi-handoff-v2"`, `fromApp`/`toApp`, `artifactId`, `rawSha256`, `provenance` for OSI v2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<String>,
     pub handoff_id: String,
     pub from_studio: String,
     pub to_studio: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_app: Option<String>,
     pub mime_type: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
     pub file_name: String,
     pub file_path: String,
     pub created_at_iso: String,
@@ -284,9 +305,17 @@ pub struct HandoffPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_contract: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clean_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calibration: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style_contract: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

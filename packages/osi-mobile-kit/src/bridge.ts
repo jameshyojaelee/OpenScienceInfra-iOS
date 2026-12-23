@@ -110,11 +110,15 @@ export type OsiHandoffPayloadContract =
   | 'osi.design/1';
 
 export interface HandoffPayload {
+  schemaVersion?: 'osi-handoff-v2';
   handoffId: string;
   fromStudio: string;
   toStudio: string;
+  fromApp?: string;
+  toApp?: string;
   mimeType: string;
   label: string;
+  artifactId?: string;
   fileName: string;
   filePath: string;
   createdAtIso: string;
@@ -123,8 +127,10 @@ export interface HandoffPayload {
   consumedAtIso?: string;
   protocol?: 'osi-handoff-v2';
   payloadContract?: OsiHandoffPayloadContract;
+  rawSha256?: string;
   sha256?: string;
   cleanSha256?: string;
+  provenance?: Record<string, unknown>;
   sourceUri?: string;
   sourceRev?: string;
   appVersion?: string;

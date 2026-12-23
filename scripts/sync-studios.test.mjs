@@ -104,6 +104,9 @@ test('P0-OSI-1, P0-OSI-2 & P0-OSI-5: PWA shim enforces open_image_path, HEIC, co
   assert.ok(shim.includes('um_per_px: null'));
   assert.ok(shim.includes("calibrationSource: 'uncalibrated'"));
   assert.ok(shim.includes('only the Hub shell may change Strict Offline Mode'));
+  assert.ok(shim.includes("schemaVersion: 'osi-handoff-v2'"));
+  assert.ok(shim.includes('fromApp: fromSlug'));
+  assert.ok(shim.includes('toApp: toSlug'));
   assert.ok(shim.includes("protocol: 'osi-handoff-v2'"));
   assert.ok(shim.includes('sanitizeSubdir'));
   assert.ok(shim.includes("summary_only"));

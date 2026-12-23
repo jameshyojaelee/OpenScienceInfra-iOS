@@ -524,8 +524,10 @@
 
       case 'create_handoff': {
         var inp = args.input || {};
-        if (slug !== 'hub' && inp.fromStudio && inp.fromStudio !== slug) {
-          throw new Error('Permission denied: studio ' + slug + ' cannot spoof handoff from ' + inp.fromStudio);
+        var fromSlug = inp.fromApp || inp.fromStudio || slug;
+        var toSlug = inp.toApp || inp.toStudio || 'sigcurve';
+        if (slug !== 'hub' && fromSlug && fromSlug !== slug) {
+          throw new Error('Permission denied: studio ' + slug + ' cannot spoof handoff from ' + fromSlug);
         }
         var id =
           typeof crypto !== 'undefined' && crypto.randomUUID
@@ -533,23 +535,40 @@
             : 'ho-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
         var hBytes = base64ToUint8(inp.bytesBase64 || '');
         var hSha256 = (await sha256Hex(hBytes)) || fallbackHashHex(hBytes);
-        var hPath = 'OSI-Vault/Handoff/' + id + '/' + (inp.fileName || 'payload.bin');
+        var hFileName = inp.fileName || 'payload.bin';
+        var hMime = inp.mimeType || 'application/octet-stream';
+        var hPath = 'OSI-Vault/Handoff/' + id + '/payload/' + hFileName;
+        var hContract = inp.payloadContract || (
+          hMime.indexOf('image/svg+xml') === 0 ? 'osi.panel.svg/1'
+            : hMime.indexOf('image/png') === 0 ? 'osi.panel.png/1'
+              : 'osi.table/1'
+        );
         var payload = {
+          schemaVersion: 'osi-handoff-v2',
           protocol: 'osi-handoff-v2',
           handoffId: id,
-          fromStudio: inp.fromStudio || slug,
-          toStudio: inp.toStudio || 'sigcurve',
-          mimeType: inp.mimeType || 'application/octet-stream',
-          label: inp.label || inp.fileName || 'Handoff',
-          fileName: inp.fileName || 'payload.bin',
+          fromApp: fromSlug,
+          toApp: toSlug,
+          fromStudio: fromSlug,
+          toStudio: toSlug,
+          payloadContract: hContract,
+          mimeType: hMime,
+          label: inp.label || hFileName || 'Handoff',
+          fileName: hFileName,
           filePath: hPath,
           sizeBytes: hBytes.byteLength,
+          rawSha256: hSha256,
           sha256: hSha256,
+          provenance: {
+            sourceSha256: inp.sourceSha256 || hSha256,
+            rawInputSha256s: Array.isArray(inp.rawInputSha256s) ? inp.rawInputSha256s : [],
+          },
           createdAtIso: new Date().toISOString(),
           metadata: inp.metadata || {},
         };
-        if (inp.payloadContract) payload.payloadContract = inp.payloadContract;
-        if (inp.cleanSha256) payload.cleanSha256 = inp.cleanSha256;
+        if (inp.cleanSha256 || hContract.indexOf('osi.panel.svg') === 0) {
+          payload.cleanSha256 = inp.cleanSha256 || hSha256;
+        }
         if (inp.sourceUri) payload.sourceUri = inp.sourceUri;
         if (inp.sourceRev) payload.sourceRev = inp.sourceRev;
         if (inp.appVersion) payload.appVersion = inp.appVersion;
