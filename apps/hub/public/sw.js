@@ -1,20 +1,23 @@
 /* Open Science Infra PWA Service Worker (app.openscienceinfra.com)
- * - Offline caching for Hub + all 6 mounted studios
+ * - R2-decoupled lightweight shell precache (Hub shell + /registry.json only; no static studio monolith)
+ * - Runtime caching for lazy-loaded Tier-0 bundles on both same-origin `/studios/*`
+ *   AND Cloudflare R2 (`https://bundles.openscienceinfra.com/*`)
  * - iOS WebKit / Standalone PWA safe: strips Cloudflare Pages 308 `/index.html`
  *   canonicalization redirects and NEVER serves `response.redirected === true` or
- *   `opaqueredirect` responses to FetchEvent.respondWith (which triggers
- *   "Safari can't open the page because the address is invalid." on iOS).
- * - Transparent reassembly of Cloudflare-Pages-chunked large assets (>20 MiB)
- *   such as FigSmith's pack-core-hero.fspack inside both Window and Web Workers.
+ *   `opaqueredirect` responses to FetchEvent.respondWith.
+ * - Backward-compatible chunk reassembly only when `/chunk-manifest.json` is non-empty.
  */
 
-const CACHE_NAME = 'osi-pwa-v4';
+const CACHE_NAME = 'osi-pwa-v5';
+const R2_BUNDLE_CACHE_NAME = 'osi-r2-bundles-v1';
 const CHUNK_CACHE_NAME = 'osi-chunks-v1';
+const R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
+
 const CORE_PRECACHE = [
   '/',
   '/manifest.webmanifest',
+  '/registry.json',
   '/osi-pwa-shim.js',
-  '/chunk-manifest.json',
   '/favicon.svg',
   '/icons/apple-touch-icon.png',
   '/icons/icon-192.png',
@@ -22,6 +25,7 @@ const CORE_PRECACHE = [
 ];
 
 let chunkManifestPromise = null;
+let chunkManifestHasEntries = null;
 
 /**
  * Cloudflare Pages issues `308 Permanent Redirect` from `/index.html` -> `/` and
@@ -57,11 +61,23 @@ async function cleanResponse(response) {
   });
 }
 
-async function getChunkManifest() {
+async function getChunkManifestIfNeeded() {
+  if (chunkManifestHasEntries === false) {
+    return null;
+  }
   if (!chunkManifestPromise) {
     chunkManifestPromise = fetch('/chunk-manifest.json', { cache: 'no-cache', redirect: 'follow' })
       .then((res) => (res.ok ? res.json() : {}))
-      .catch(() => ({}));
+      .then((manifest) => {
+        const hasEntries =
+          manifest && typeof manifest === 'object' && Object.keys(manifest).length > 0;
+        chunkManifestHasEntries = hasEntries;
+        return hasEntries ? manifest : null;
+      })
+      .catch(() => {
+        chunkManifestHasEntries = false;
+        return null;
+      });
   }
   return chunkManifestPromise;
 }
@@ -90,15 +106,13 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   chunkManifestPromise = null;
+  chunkManifestHasEntries = null;
+  const keepCaches = new Set([CACHE_NAME, R2_BUNDLE_CACHE_NAME, CHUNK_CACHE_NAME]);
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
-        Promise.all(
-          keys
-            .filter((k) => k !== CACHE_NAME && k !== CHUNK_CACHE_NAME)
-            .map((k) => caches.delete(k)),
-        ),
+        Promise.all(keys.filter((k) => !keepCaches.has(k)).map((k) => caches.delete(k))),
       )
       .then(() => self.clients.claim()),
   );
@@ -140,11 +154,35 @@ async function respondFromChunks(request, entry) {
   return response;
 }
 
+async function handleR2BundleFetch(request) {
+  const cache = await caches.open(R2_BUNDLE_CACHE_NAME);
+  const cached = await cache.match(request);
+  if (cached) return cleanResponse(cached);
+
+  try {
+    const fresh = await fetch(request, { redirect: 'follow', mode: 'cors' });
+    const clean = await cleanResponse(fresh);
+    if (clean.status === 200 && clean.type !== 'opaque') {
+      cache.put(request, clean.clone()).catch(() => {});
+    }
+    return clean;
+  } catch {
+    return Response.error();
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
+  // Runtime cache lazy-loaded Tier-0 bundles served from Cloudflare R2
+  if (url.origin === R2_BUNDLES_ORIGIN) {
+    event.respondWith(handleR2BundleFetch(request));
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
 
   // Let Cloudflare Pages canonicalize bare `/studios/<slug>` (without trailing slash)
@@ -153,14 +191,33 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     (async () => {
-      const manifest = await getChunkManifest();
-      const chunkEntry = manifest[url.pathname];
-      if (chunkEntry && Array.isArray(chunkEntry.parts) && chunkEntry.parts.length > 0) {
-        return respondFromChunks(request, chunkEntry);
+      // Only check chunk-manifest for studio assets when chunked entries exist
+      if (url.pathname.startsWith('/studios/')) {
+        const manifest = await getChunkManifestIfNeeded();
+        const chunkEntry = manifest ? manifest[url.pathname] : null;
+        if (chunkEntry && Array.isArray(chunkEntry.parts) && chunkEntry.parts.length > 0) {
+          return respondFromChunks(request, chunkEntry);
+        }
       }
 
       const isNav = request.mode === 'navigate' || url.pathname.endsWith('.html');
       const cache = await caches.open(CACHE_NAME);
+
+      // Network-first for `/registry.json` so fresh signed catalogs land immediately
+      if (url.pathname === '/registry.json') {
+        try {
+          const fresh = await fetch(request, { cache: 'no-cache', redirect: 'follow' });
+          const clean = await cleanResponse(fresh);
+          if (clean.status === 200) {
+            cache.put('/registry.json', clean.clone()).catch(() => {});
+          }
+          return clean;
+        } catch {
+          const fallback = await cache.match('/registry.json');
+          if (fallback) return cleanResponse(fallback);
+          return Response.error();
+        }
+      }
 
       if (isNav) {
         const canonical = canonicalizeHtmlUrl(request.url);
@@ -186,6 +243,7 @@ self.addEventListener('fetch', (event) => {
         }
       }
 
+      // Runtime cache lazy same-origin `/studios/*` bundles + static assets
       const cached = await cache.match(request);
       if (cached) return cleanResponse(cached);
 

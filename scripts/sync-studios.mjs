@@ -20,11 +20,32 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOCK_PATH = path.join(ROOT, 'studios.lock.json');
-const HUB_STUDIOS_DIR = path.join(ROOT, 'apps', 'hub', 'public', 'studios');
-const GENERATED_JSON = path.join(ROOT, 'apps', 'hub', 'src', 'generated', 'studios.json');
-const CHUNK_MANIFEST_JSON = path.join(ROOT, 'apps', 'hub', 'public', 'chunk-manifest.json');
-const DOC_TYPES_JSON = path.join(ROOT, 'src-tauri', 'generated', 'osi-document-types.json');
-const RUST_ROUTING_RS = path.join(ROOT, 'src-tauri', 'src', 'generated_routing.rs');
+const R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
+const GITHUB_PAGES_ORIGIN = 'https://jameshyojaelee.github.io';
+
+function resolveSyncPaths(outputRoot = ROOT) {
+  return {
+    hubStudiosDir: path.join(outputRoot, 'apps', 'hub', 'public', 'studios'),
+    generatedJson: path.join(outputRoot, 'apps', 'hub', 'src', 'generated', 'studios.json'),
+    chunkManifestJson: path.join(outputRoot, 'apps', 'hub', 'public', 'chunk-manifest.json'),
+    docTypesJson: path.join(outputRoot, 'src-tauri', 'generated', 'osi-document-types.json'),
+    rustRoutingRs: path.join(outputRoot, 'src-tauri', 'src', 'generated_routing.rs'),
+  };
+}
+
+export function deriveGithubPagesFallbackUrl(studio) {
+  const fromUrl = typeof studio.repoUrl === 'string'
+    ? studio.repoUrl.split('/').filter(Boolean).pop()?.replace(/\.git$/i, '')
+    : null;
+  const repoName = fromUrl || studio.name || studio.slug;
+  return `${GITHUB_PAGES_ORIGIN}/${repoName}/`;
+}
+
+export function buildR2StudioEntryUrl(slug, version, entryFile = 'index.html') {
+  validateStudioSlug(slug);
+  const cleanEntry = String(entryFile || 'index.html').replace(/^(\.\/|\/)+/, '');
+  return `${R2_BUNDLES_ORIGIN}/${slug}/${encodeURIComponent(version)}/${cleanEntry}`;
+}
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
@@ -73,6 +94,7 @@ const CANONICAL_VAULT_FOLDERS = {
   figsmith: 'Figures',
 };
 
+/** Used when a studio's `dist-ios/` manifest is absent. Keep each list a superset of the shipped manifest's. */
 const FALLBACK_META = {
   pstash: {
     tagline: 'Molecular cloning, plasmid maps & sequencing checks',
@@ -93,7 +115,7 @@ const FALLBACK_META = {
     tagline: 'Conventional flow, 64-detector spectral & CyTOF cytometry',
     replaces: 'FlowJo, Cytobank & OMIQ',
     accentHex: '#38bdf8',
-    supportedExtensions: ['fcs', 'lmd', 'wsp', 'flowcyto', 'xml'],
+    supportedExtensions: ['fcs', 'lmd', 'wsp', 'flowcyto', 'xml', 'acs', 'xit'],
     handoffIn: ['text/csv'],
     handoffOut: ['application/x-prism-pzfx', 'image/svg+xml', 'application/pdf'],
     supportsApplePencil: true,
@@ -107,6 +129,7 @@ const FALLBACK_META = {
     supportedExtensions: [
       'tif', 'tiff', 'ome', 'czi', 'nd2', 'lif', 'svs', 'qptiff', 'dcm', 'nii',
       'png', 'jpg', 'jpeg', 'dng', 'heic', 'heif',
+      'btf', 'gel', 'gif', 'lsm', 'oib', 'oir', 'roi', 'scn', 'vsi', 'zarr',
     ],
     handoffIn: ['image/tiff', 'image/png', 'image/heic'],
     handoffOut: ['text/csv', 'image/png', 'image/tiff', 'application/pdf'],
@@ -129,7 +152,7 @@ const FALLBACK_META = {
     tagline: 'Publication chemical CAD & 120fps Bruker 1D NMR',
     replaces: 'ChemDraw & MestReNova',
     accentHex: '#fb7185',
-    supportedExtensions: ['chem', 'chemz', 'mol', 'sdf', 'cdxml', 'cdx', 'jdx', 'dx', 'fid'],
+    supportedExtensions: ['chem', 'chemz', 'mol', 'sdf', 'cdxml', 'cdx', 'jdx', 'dx', 'jcamp', 'fid'],
     handoffIn: ['chemical/x-mdl-molfile', 'chemical/x-daylight-smiles'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/csv'],
     supportsApplePencil: true,
@@ -414,11 +437,28 @@ function mergeUniqueExtensions(baseList, extraList) {
   return out;
 }
 
-export function runSync({ strict = false, verifyLock = false, updateLock = false } = {}) {
+export function runSync({
+  strict = false,
+  verifyLock = false,
+  updateLock = false,
+  r2Decoupled = false,
+  outputRoot = ROOT,
+} = {}) {
   const lock = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
-  fs.mkdirSync(HUB_STUDIOS_DIR, { recursive: true });
-  fs.mkdirSync(path.dirname(GENERATED_JSON), { recursive: true });
-  fs.mkdirSync(path.dirname(DOC_TYPES_JSON), { recursive: true });
+  const paths = resolveSyncPaths(outputRoot);
+  fs.mkdirSync(paths.hubStudiosDir, { recursive: true });
+  fs.mkdirSync(path.dirname(paths.generatedJson), { recursive: true });
+  fs.mkdirSync(path.dirname(paths.chunkManifestJson), { recursive: true });
+  fs.mkdirSync(path.dirname(paths.docTypesJson), { recursive: true });
+  fs.mkdirSync(path.dirname(paths.rustRoutingRs), { recursive: true });
+
+  if (r2Decoupled) {
+    // Ensure decoupled PWA build contains zero copied studio bundles or .part00 chunks
+    for (const entry of fs.readdirSync(paths.hubStudiosDir, { withFileTypes: true })) {
+      const target = path.join(paths.hubStudiosDir, entry.name);
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  }
 
   const resolvedStudios = [];
   const chunkManifest = {};
@@ -443,7 +483,7 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
 
     const distDir = path.resolve(ROOT, studio.distIosPath);
     const manifestPath = path.join(distDir, 'studio.manifest.json');
-    const targetDir = assertSafeTargetDir(HUB_STUDIOS_DIR, studio.slug);
+    const targetDir = assertSafeTargetDir(paths.hubStudiosDir, studio.slug);
     const fallback = FALLBACK_META[studio.slug] ?? {
       tagline: `${studio.name} Studio`,
       replaces: '',
@@ -460,7 +500,22 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
     let manifest = null;
     let bundleSha256 = studio.bundleSha256 ?? null;
 
-    if (fs.existsSync(distDir) && fs.existsSync(manifestPath)) {
+    if (r2Decoupled) {
+      if (!studio.version) {
+        throw new Error(`studios.lock.json has no version for ${studio.slug}, so its R2 URL is unknown`);
+      }
+      if (fs.existsSync(manifestPath)) {
+        manifest = validateStudioManifest(
+          JSON.parse(fs.readFileSync(manifestPath, 'utf8')),
+          studio.slug,
+          path.relative(ROOT, manifestPath),
+        );
+      }
+      bundled = true;
+      console.log(
+        `[sync-studios] Registered R2-decoupled lazy studio ${studio.slug} v${studio.version} (no local bundle copy)`,
+      );
+    } else if (fs.existsSync(distDir) && fs.existsSync(manifestPath)) {
       manifest = validateStudioManifest(
         JSON.parse(fs.readFileSync(manifestPath, 'utf8')),
         studio.slug,
@@ -472,7 +527,7 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
       bundleSha256 = computeDirectorySha256(targetDir);
       bundled = true;
       console.log(
-        `[sync-studios] Synced ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)} (sha256:${bundleSha256.slice(0, 12)})`,
+        `[sync-studios] Synced ${studio.slug} v${manifest.version} -> ${path.relative(outputRoot, targetDir)} (sha256:${bundleSha256.slice(0, 12)})`,
       );
     } else if (
       studio.staticWeb &&
@@ -510,7 +565,7 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
       bundleSha256 = computeDirectorySha256(targetDir);
       bundled = true;
       console.log(
-        `[sync-studios] Synced static web studio ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)} (sha256:${bundleSha256.slice(0, 12)})`,
+        `[sync-studios] Synced static web studio ${studio.slug} v${manifest.version} -> ${path.relative(outputRoot, targetDir)} (sha256:${bundleSha256.slice(0, 12)})`,
       );
     } else {
       missingCount += 1;
@@ -521,7 +576,7 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
       console.warn(msg);
     }
 
-    if (bundled && bundleSha256) {
+    if (!r2Decoupled && bundled && bundleSha256) {
       if (verifyLock && studio.bundleSha256 && studio.bundleSha256 !== bundleSha256) {
         throw new Error(
           `Bundle SHA-256 mismatch for ${studio.slug}: lock=${studio.bundleSha256}, actual=${bundleSha256}`,
@@ -530,6 +585,10 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
       if (updateLock) {
         if (studio.bundleSha256 !== bundleSha256) {
           studio.bundleSha256 = bundleSha256;
+          lockChanged = true;
+        }
+        if (studio.version !== manifest.version) {
+          studio.version = manifest.version;
           lockChanged = true;
         }
         if (studio.repoPath && !studio.staticWeb) {
@@ -553,17 +612,32 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
       studio.extraExtensions ?? fallback.supportedExtensions.filter((e) => e === 'heic' || e === 'heif'),
     );
 
+    // R2 serves the pinned release, which a local dist-ios/ build may be ahead of.
+    const resolvedVersion = r2Decoupled
+      ? studio.version
+      : (manifest?.version ?? studio.version ?? '0.1.0-dev');
+    const entryFile = manifest?.entry ?? studio.entry ?? 'index.html';
+    const r2EntryUrl = buildR2StudioEntryUrl(studio.slug, resolvedVersion, entryFile);
+    const githubFallbackUrl = deriveGithubPagesFallbackUrl(studio);
+
     const merged = {
       schemaVersion: 1,
       slug: studio.slug,
       name: manifest?.name ?? studio.name,
-      version: manifest?.version ?? studio.version ?? '0.1.0-dev',
+      version: resolvedVersion,
       discipline: manifest?.discipline ?? studio.discipline,
       tagline: manifest?.tagline ?? fallback.tagline,
       replaces: manifest?.replaces ?? fallback.replaces,
       accentHex: manifest?.accentHex ?? fallback.accentHex,
-      icon: bundled && manifest?.icon ? `./studios/${studio.slug}/${manifest.icon}` : null,
-      entry: `./studios/${studio.slug}/${manifest?.entry ?? 'index.html'}`,
+      icon: !r2Decoupled && bundled && manifest?.icon ? `./studios/${studio.slug}/${manifest.icon}` : null,
+      entry: r2Decoupled ? r2EntryUrl : `./studios/${studio.slug}/${entryFile}`,
+      ...(r2Decoupled
+        ? {
+            deliveryMode: 'r2-lazy',
+            r2EntryUrl,
+            githubFallbackUrl,
+          }
+        : {}),
       pluginName,
       urlScheme: scheme,
       supportedExtensions,
@@ -585,11 +659,12 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
   const extToStudio = buildCanonicalExtensionRouting(resolvedStudios);
 
   fs.writeFileSync(
-    GENERATED_JSON,
+    paths.generatedJson,
     JSON.stringify(
       {
         generatedAt: new Date().toISOString(),
         host: lock.host,
+        ...(r2Decoupled ? { deliveryMode: 'r2-lazy' } : {}),
         studios: resolvedStudios,
       },
       null,
@@ -597,10 +672,10 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
     ) + '\n',
   );
 
-  fs.writeFileSync(CHUNK_MANIFEST_JSON, JSON.stringify(chunkManifest, null, 2) + '\n');
+  fs.writeFileSync(paths.chunkManifestJson, JSON.stringify(chunkManifest, null, 2) + '\n');
 
   fs.writeFileSync(
-    DOC_TYPES_JSON,
+    paths.docTypesJson,
     JSON.stringify(
       {
         bundleId: lock.host.bundleId,
@@ -617,7 +692,7 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
     ) + '\n',
   );
 
-  fs.writeFileSync(RUST_ROUTING_RS, renderRustRoutingModule(extToStudio, resolvedStudios));
+  fs.writeFileSync(paths.rustRoutingRs, renderRustRoutingModule(extToStudio, resolvedStudios));
 
   if (updateLock && lockChanged) {
     fs.writeFileSync(LOCK_PATH, JSON.stringify(lock, null, 2) + '\n');
@@ -625,7 +700,7 @@ export function runSync({ strict = false, verifyLock = false, updateLock = false
   }
 
   console.log(
-    `[sync-studios] Wrote ${resolvedStudios.length} studios (${resolvedStudios.length - missingCount} bundled, ${missingCount} pending) and ${Object.keys(extToStudio).length} canonical file extension routes.`,
+    `[sync-studios] Wrote ${resolvedStudios.length} studios (${resolvedStudios.length - missingCount} bundled, ${missingCount} pending${r2Decoupled ? ', r2-decoupled' : ''}) and ${Object.keys(extToStudio).length} canonical file extension routes.`,
   );
 }
 
@@ -634,5 +709,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     strict: process.argv.includes('--strict'),
     verifyLock: process.argv.includes('--verify-lock'),
     updateLock: process.argv.includes('--update-lock'),
+    r2Decoupled: process.argv.includes('--r2-decoupled'),
   });
 }

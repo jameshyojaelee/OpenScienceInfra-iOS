@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countByDiscipline, filterStudios, hexToRgba, REGISTRY, STUDIOS } from './studios';
+import { countByDiscipline, filterStudios, hexToRgba, REGISTRY, STUDIOS, type StudioEntry } from './studios';
 import { groupVaultFiles, vaultFolderOf } from './vault';
 import { MOCK_VAULT_FILES } from './mockData';
 import { fixtureStudios, SEVENTH_STUDIO } from '../test/fixtures';
@@ -12,7 +12,11 @@ describe('generated studios.json registry', () => {
       expect(s.schemaVersion).toBe(1);
       expect(['biology', 'chemistry', 'analysis']).toContain(s.discipline);
       expect(s.accentHex).toMatch(/^#[0-9a-f]{6}$/i);
-      expect(s.entry.startsWith(`./studios/${s.slug}/`)).toBe(true);
+      const isR2Lazy = (s as StudioEntry & { deliveryMode?: string }).deliveryMode === 'r2-lazy';
+      const validEntry = isR2Lazy
+        ? s.entry.startsWith(`https://bundles.openscienceinfra.com/${s.slug}/`)
+        : s.entry.startsWith(`./studios/${s.slug}/`);
+      expect(validEntry).toBe(true);
       expect(typeof s.bundled).toBe('boolean');
     }
   });

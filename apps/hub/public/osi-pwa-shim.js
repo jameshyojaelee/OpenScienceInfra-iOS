@@ -440,7 +440,9 @@
         }
         var folder = requestedStudio.toLowerCase() === 'handoff'
           ? 'Handoff'
-          : (STUDIO_FOLDER[requestedStudio] || 'Imports');
+          : requestedStudio.toLowerCase() === 'reviews'
+            ? 'Reviews'
+            : (STUDIO_FOLDER[requestedStudio] || 'Imports');
         var relName = String(args.relativeName || 'untitled').replace(/^\/+/, '');
         if (relName.indexOf('..') !== -1 || relName.indexOf('\\') !== -1) {
           throw new Error('Invalid vault path: ' + relName);

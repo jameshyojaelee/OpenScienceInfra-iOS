@@ -1,6 +1,6 @@
 /**
- * Typed client for the Open Science Infra iOS/iPadOS Host Context (`window.__OSI_HOST__`)
- * and the shared `plugin:osi-platform|*` native Swift/Rust bridge.
+ * Typed client for the Open Science Infra Host Context (`window.__OSI_HOST__` v1 & v2),
+ * the shared `plugin:osi-platform|*` bridge, and the `plugin:osi-store|*` package store IPC.
  */
 
 export interface SafeAreaInsets {
@@ -10,14 +10,28 @@ export interface SafeAreaInsets {
   left: number;
 }
 
+export type OsiHostPlatform = 'macos' | 'windows' | 'linux' | 'ios' | 'ipados';
+export type OsiCustomProtocol = 'osiapp' | 'tauri' | 'https';
+
+export interface OsiHostCapabilities {
+  isolatedWindow: boolean;
+  nativeSidecars: boolean;
+  uvPython: boolean;
+  r2LazyBundles: boolean;
+  strictOfflineEnforced: boolean;
+  customProtocol: OsiCustomProtocol;
+}
+
 export interface OsiHostContext {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: 1 | 2;
   readonly hostVersion: string;
-  readonly platform: 'ios' | 'ipados' | 'macos' | 'windows' | 'linux';
+  readonly platform: OsiHostPlatform;
   readonly studioSlug: string;
   readonly vaultRoot: string;
   readonly safeAreaInsets: SafeAreaInsets;
   readonly applePencilConnected: boolean;
+  readonly capabilities?: Partial<OsiHostCapabilities>;
+  readonly resolveBinaryUrl?: (relativePath: string) => string;
   readonly pendingOpenFile?: string | null;
   readonly pendingHandoffId?: string | null;
   readonly pendingRunId?: string | null;
@@ -26,6 +40,149 @@ export interface OsiHostContext {
     slug: string,
     options?: { handoffId?: string; filePath?: string; runId?: string },
   ) => Promise<void>;
+}
+
+export type OsiPrivacyFloor = 'open_local_default' | 'summary_only' | 'strict_offline';
+
+export interface OsiStorePermissions {
+  vaultRead: string[];
+  vaultWrite: string[];
+  networkAllowlist: string[];
+  subprocess: boolean;
+  privacyFloor?: OsiPrivacyFloor;
+}
+
+/*
+ * `plugin:osi-store|*` responses. Every type below mirrors one Rust serde struct field for
+ * field (`crates/osi-core`, `osi-platform-core` and `osi-supervisor` in the OpenScienceInfra repo).
+ * Change them together with the Rust side; `bridge.test.ts` holds payloads serialized by Rust.
+ */
+
+/** `osi_platform_core::permissions::PermissionSet`. Rust always sends every field. */
+export interface PermissionSet extends OsiStorePermissions {
+  privacyFloor: OsiPrivacyFloor;
+}
+
+/** `osi_core::error::OsiError` (`error.v1`). Tauri rejects with this object. */
+export interface OsiStoreError {
+  schemaVersion: 'error.v1';
+  /** SCREAMING_SNAKE_CASE, for example `APPROVAL_REQUIRED` or `NOT_FOUND`. */
+  code: string;
+  /** False when the command was refused before it changed anything. */
+  executed: boolean;
+  message: string;
+  didYouMean?: string[];
+  correctedArgs?: unknown;
+  strikeCount?: number;
+}
+
+/** `osi_supervisor::store::InstalledApp`. */
+export interface InstalledAppSummary {
+  id: string;
+  version: string;
+  previousVersion: string | null;
+  runtime: string;
+  sha256: string;
+  installedAtIso: string;
+  permissions: PermissionSet;
+}
+
+/** `osi_supervisor::store::BrokenApp`: an install directory the host refuses to trust. */
+export interface BrokenApp {
+  id: string;
+  error: OsiStoreError;
+}
+
+/** `osi_supervisor::store::InstalledApps`, returned by `store_list_installed`. */
+export interface InstalledApps {
+  apps: InstalledAppSummary[];
+  broken: BrokenApp[];
+}
+
+/** `osi_platform_core::permissions::PermissionDiff`. */
+export interface PermissionDiff {
+  requiresReconsent: boolean;
+  addedVaultRead: string[];
+  addedVaultWrite: string[];
+  addedNetworkAllowlist: string[];
+  removedVaultRead: string[];
+  removedVaultWrite: string[];
+  removedNetworkAllowlist: string[];
+  subprocessEscalated: boolean;
+  privacyFloorRelaxed: boolean;
+  reasons: string[];
+  diffSha256: string;
+}
+
+/**
+ * `osi_supervisor::store::PermissionPreview`, returned by `store_preview_permission_diff`.
+ * Rust flattens the diff into this object (`#[serde(flatten)]`), so `diffSha256` and `reasons`
+ * are top-level fields. There is no nested `diff` and no `consentToken` in the response: build
+ * the token with {@link consentTokenFor}.
+ */
+export interface PermissionPreview extends PermissionDiff {
+  appId: string;
+  /** Null on a first install. */
+  fromVersion: string | null;
+  toVersion: string;
+  firstInstall: boolean;
+  /** True when `store_install_verified` needs an {@link UpgradeConsentToken} for this change. */
+  requiresConsent: boolean;
+}
+
+/** `osi_platform_core::permissions::UpgradeConsentToken`, sent to `store_install_verified`. */
+export interface UpgradeConsentToken {
+  appId: string;
+  oldVersion: string;
+  newVersion: string;
+  diffSha256: string;
+}
+
+/** `osi_supervisor::installer::InstallReceipt`, returned by `store_install_verified`. */
+export interface InstallReceipt {
+  appId: string;
+  version: string;
+  targetsVersion: number;
+  installDir: string;
+  bundleSha256: string;
+  manifestSha256: string;
+  toolManifestSha256: string;
+}
+
+/** `osi_supervisor::hub::RollbackReceipt`, returned by `store_rollback_app`. */
+export interface RollbackReceipt {
+  appId: string;
+  activeVersion: string;
+}
+
+/** `osi_supervisor::store::StudioCapability`: what one studio window may call. */
+export interface StudioCapability {
+  identifier: string;
+  windowLabel: string;
+  commands: string[];
+  tools: string[];
+  networkAllowlist: string[];
+}
+
+/** `osi_supervisor::store::WindowIsolationPolicy`, from `store_get_window_isolation_policy`. */
+export interface WindowIsolationPolicy {
+  appId: string;
+  version: string;
+  label: string;
+  url: string;
+  profileDir: string;
+  /** 16 bytes. */
+  dataStoreIdentifier: number[];
+  withGlobalTauri: boolean;
+  strictOffline: boolean;
+  capability: StudioCapability;
+  initializationScript: string;
+}
+
+export interface ResolveStudioBinaryUrlOptions {
+  r2BaseUrl?: string;
+  version?: string;
+  githubFallbackUrl?: string;
 }
 
 export interface OsiSystemInfo {
@@ -164,6 +321,118 @@ export function isOsiMobileHost(): boolean {
   return getOsiHost() !== null;
 }
 
+const DEFAULT_WEB_PWA_CAPABILITIES: OsiHostCapabilities = {
+  isolatedWindow: false,
+  nativeSidecars: false,
+  uvPython: false,
+  r2LazyBundles: true,
+  strictOfflineEnforced: false,
+  customProtocol: 'https',
+};
+
+const DEFAULT_IOS_V1_CAPABILITIES: OsiHostCapabilities = {
+  isolatedWindow: false,
+  nativeSidecars: false,
+  uvPython: false,
+  r2LazyBundles: false,
+  strictOfflineEnforced: true,
+  customProtocol: 'tauri',
+};
+
+const DEFAULT_DESKTOP_CAPABILITIES: OsiHostCapabilities = {
+  isolatedWindow: true,
+  nativeSidecars: true,
+  uvPython: true,
+  r2LazyBundles: false,
+  strictOfflineEnforced: true,
+  customProtocol: 'osiapp',
+};
+
+function isDesktopPlatform(platform: OsiHostPlatform | undefined): boolean {
+  return platform === 'macos' || platform === 'windows' || platform === 'linux';
+}
+
+/**
+ * Return normalized host capabilities for v1 & v2 `window.__OSI_HOST__` contexts,
+ * falling back to safe Web PWA defaults when running outside a native host.
+ */
+export function getHostCapabilities(host: OsiHostContext | null = getOsiHost()): OsiHostCapabilities {
+  if (!host) {
+    return { ...DEFAULT_WEB_PWA_CAPABILITIES };
+  }
+  const base = isDesktopPlatform(host.platform)
+    ? DEFAULT_DESKTOP_CAPABILITIES
+    : DEFAULT_IOS_V1_CAPABILITIES;
+  if (!host.capabilities) {
+    return { ...base };
+  }
+  return {
+    isolatedWindow: host.capabilities.isolatedWindow ?? base.isolatedWindow,
+    nativeSidecars: host.capabilities.nativeSidecars ?? base.nativeSidecars,
+    uvPython: host.capabilities.uvPython ?? base.uvPython,
+    r2LazyBundles: host.capabilities.r2LazyBundles ?? base.r2LazyBundles,
+    strictOfflineEnforced: host.capabilities.strictOfflineEnforced ?? base.strictOfflineEnforced,
+    customProtocol: host.capabilities.customProtocol ?? base.customProtocol,
+  };
+}
+
+function normalizeRelativeAssetPath(relativePath: string): string {
+  const cleaned = relativePath.replace(/\\/g, '/').replace(/^(\.\/|\/)+/, '');
+  const parts = cleaned.split('/').filter((segment) => segment.length > 0 && segment !== '.');
+  if (parts.some((segment) => segment === '..')) {
+    throw new Error(`Invalid relative binary path (traversal rejected): ${relativePath}`);
+  }
+  return parts.join('/');
+}
+
+const DEFAULT_R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
+
+/**
+ * Resolve a studio asset/binary URL across all OSI host targets:
+ * - Custom host resolver (`host.resolveBinaryUrl`) when running in the matching studio context
+ * - Desktop (`macos` / `windows` / `linux` or `osiapp` protocol): `osiapp://<slug>/<path>`
+ * - iOS / iPadOS (`tauri` protocol): `./studios/<slug>/<path>`
+ * - Web PWA (no native host): R2 CDN (`https://bundles.openscienceinfra.com/<slug>/<version>/<path>`)
+ *   or `githubFallbackUrl` when R2 is disabled/unconfigured.
+ */
+export function resolveStudioBinaryUrl(
+  slug: string,
+  relativePath: string,
+  options: ResolveStudioBinaryUrlOptions = {},
+): string {
+  const cleanSlug = slug.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(cleanSlug)) {
+    throw new Error(`Invalid studio slug: ${slug}`);
+  }
+  const cleanPath = normalizeRelativeAssetPath(relativePath);
+  const host = getOsiHost();
+
+  if (host?.resolveBinaryUrl && (!host.studioSlug || host.studioSlug === cleanSlug)) {
+    return host.resolveBinaryUrl(cleanPath);
+  }
+
+  if (host) {
+    const caps = getHostCapabilities(host);
+    if (caps.customProtocol === 'osiapp' || isDesktopPlatform(host.platform)) {
+      return `osiapp://${cleanSlug}/${cleanPath}`;
+    }
+    if (host.platform === 'ios' || host.platform === 'ipados' || caps.customProtocol === 'tauri') {
+      return `./studios/${cleanSlug}/${cleanPath}`;
+    }
+  }
+
+  if (options.r2BaseUrl === '' && options.githubFallbackUrl) {
+    const ghBase = options.githubFallbackUrl.replace(/\/+$/, '');
+    return `${ghBase}/${cleanPath}`;
+  }
+
+  const r2Base = (options.r2BaseUrl ?? DEFAULT_R2_BUNDLES_ORIGIN).replace(/\/+$/, '');
+  if (options.version) {
+    return `${r2Base}/${cleanSlug}/${encodeURIComponent(options.version)}/${cleanPath}`;
+  }
+  return `${r2Base}/${cleanSlug}/${cleanPath}`;
+}
+
 function getRawInvoke(): RawInvoke | null {
   if (typeof window === 'undefined') return null;
   return window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke ?? null;
@@ -188,7 +457,7 @@ export async function invokeStudio<T = unknown>(
 }
 
 /**
- * Invoke a shared native iOS platform command (`plugin:osi-platform|<cmd>`).
+ * Invoke a shared native platform command (`plugin:osi-platform|<cmd>`).
  */
 export async function invokeOsiPlatform<T = unknown>(
   cmd: string,
@@ -200,6 +469,73 @@ export async function invokeOsiPlatform<T = unknown>(
   }
   return raw<T>(`plugin:osi-platform|${cmd}`, args);
 }
+
+/**
+ * Invoke a Store/Registry command (`plugin:osi-store|<cmd>`).
+ */
+export async function invokeOsiStore<T = unknown>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const raw = getRawInvoke();
+  if (!raw) {
+    throw new Error(`OSI store IPC unavailable for ${cmd}`);
+  }
+  return raw<T>(`plugin:osi-store|${cmd}`, args);
+}
+
+/**
+ * Build the consent token for an upgrade the user has just approved. It names both versions and
+ * the exact permission diff, so the host refuses it if any of the three has changed since.
+ * Returns null when no consent is needed, including on a first install.
+ */
+export function consentTokenFor(preview: PermissionPreview): UpgradeConsentToken | null {
+  if (!preview.requiresConsent || preview.fromVersion === null) return null;
+  return {
+    appId: preview.appId,
+    oldVersion: preview.fromVersion,
+    newVersion: preview.toVersion,
+    diffSha256: preview.diffSha256,
+  };
+}
+
+/** Recognize the `error.v1` object that a refused store command rejects with. */
+export function isOsiStoreError(value: unknown): value is OsiStoreError {
+  if (typeof value !== 'object' || value === null) return false;
+  const error = value as Partial<OsiStoreError>;
+  return (
+    error.schemaVersion === 'error.v1' &&
+    typeof error.code === 'string' &&
+    typeof error.message === 'string'
+  );
+}
+
+export const osiStore = {
+  listInstalled: () => invokeOsiStore<InstalledApps>('store_list_installed'),
+  previewPermissionDiff: (appId: string, version?: string) =>
+    invokeOsiStore<PermissionPreview>('store_preview_permission_diff', {
+      appId,
+      version: version ?? null,
+    }),
+  installVerified: (
+    appId: string,
+    version?: string,
+    consent?: UpgradeConsentToken | null,
+  ) =>
+    invokeOsiStore<InstallReceipt>('store_install_verified', {
+      appId,
+      version: version ?? null,
+      consent: consent ?? null,
+    }),
+  rollbackApp: (appId: string) =>
+    invokeOsiStore<RollbackReceipt>('store_rollback_app', {
+      appId,
+    }),
+  getWindowIsolationPolicy: (appId: string) =>
+    invokeOsiStore<WindowIsolationPolicy>('store_get_window_isolation_policy', {
+      appId,
+    }),
+};
 
 export const osiPlatform = {
   getSystemInfo: () => invokeOsiPlatform<OsiSystemInfo>('get_system_info'),

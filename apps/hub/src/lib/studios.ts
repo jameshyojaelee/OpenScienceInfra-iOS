@@ -28,8 +28,10 @@ export interface StudioEntry {
   requiresCamera: boolean;
   requiresVideoExport: boolean;
   odrPacks: string[];
-  /** True when the studio's `dist-ios/` bundle was copied into `public/studios/<slug>/`. */
+  /** True when the studio's `dist-ios/` bundle was copied into `public/studios/<slug>/`, or is on R2. */
   bundled: boolean;
+  /** Set by `sync-studios.mjs --r2-decoupled`: `entry` is a remote URL and nothing was copied. */
+  deliveryMode?: 'r2-lazy';
 }
 
 export interface StudioRegistry {

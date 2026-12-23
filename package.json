@@ -15,6 +15,7 @@
     "dev:hub": "npm run dev --workspace=@osi/hub",
     "build:hub": "npm run build --workspace=@osi/hub",
     "build:pwa": "npm run sync:studios:strict && npm run build:hub",
+    "build:pwa:r2": "node scripts/sync-studios.mjs --r2-decoupled && npm run build:hub",
     "deploy:pwa": "npm run build:pwa && npx wrangler pages deploy apps/hub/dist --project-name openscienceinfra-app",
     "build:kit": "npm run build --workspace=@osi/mobile-kit",
     "typecheck": "npm run typecheck --workspaces --if-present",

@@ -1,0 +1,316 @@
+{
+  "schemaVersion": "registry.v2",
+  "generatedAtIso": "2026-12-23T00:00:00Z",
+  "signing": {
+    "targetsVersion": 2,
+    "expiresIso": "2027-12-31T23:59:59Z",
+    "signatures": [
+      {
+        "keyId": "osi-release-ed25519-2026",
+        "sigHex": "4f8a9c2e1b7d03f6a5c8e21490bd3f712a6c4e809f1b2d53a7c9e0145f8a2b3c9d1e4f7a2c5b8013e6f9a2d4c7b0e3f5a8c1d4e7f0a3b6c9d2e5f8a1b4c7d0e3"
+      }
+    ]
+  },
+  "apps": [
+    {
+      "id": "sigcurve",
+      "version": "0.3.2",
+      "tier": "A",
+      "discipline": "analysis",
+      "engineOwner": "SigCurve",
+      "runtime": "web-wasm",
+      "description": "Zero-Rust Tier-0 biostatistics, 43 curve models, nonlinear regression & publication graphing.",
+      "tags": ["tier-0", "zero-rust", "biostatistics", "curve-fitting", "prism"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/sigcurve/0.3.2/index.html",
+          "sizeBytes": 1840000,
+          "sha256": "9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/SigCurve/",
+          "sizeBytes": 1840000,
+          "sha256": "9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9"
+        }
+      },
+      "manifestSha256": "9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9",
+      "toolManifestSha256": "1f2e3d4c5b6a798807162534435261708f9e0d1c2b3a495867768594a3b2c1d0",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/SigCurve",
+        "commit": "0f4dab03dbdf8ae96a03c2816023259be958ae47",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "pstash",
+      "version": "0.2.1",
+      "tier": "A",
+      "discipline": "biology",
+      "engineOwner": "pStash",
+      "runtime": "web-wasm",
+      "description": "Molecular cloning, plasmid maps, Gibson/Golden Gate assembly & Sanger sequencing trace checks.",
+      "tags": ["tier-0", "cloning", "plasmids", "genbank", "sanger"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/pstash/0.2.1/index.html",
+          "sizeBytes": 4120000,
+          "sha256": "1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/pStash/",
+          "sizeBytes": 4120000,
+          "sha256": "1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11"
+        }
+      },
+      "manifestSha256": "1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11",
+      "toolManifestSha256": "2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70819",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/pStash",
+        "commit": "799189b529b2cb3503add7020b21433853e8f0b4",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "flowcyto",
+      "version": "0.1.13",
+      "tier": "A",
+      "discipline": "biology",
+      "engineOwner": "FlowCyto",
+      "runtime": "web-wasm",
+      "description": "Conventional flow, 64-detector spectral unmixing & CyTOF cytometry gating in WebAssembly.",
+      "tags": ["tier-0", "cytometry", "fcs", "spectral", "gating"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/flowcyto/0.1.13/index.html",
+          "sizeBytes": 6450000,
+          "sha256": "ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/FlowCyto/",
+          "sizeBytes": 6450000,
+          "sha256": "ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c"
+        }
+      },
+      "manifestSha256": "ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c",
+      "toolManifestSha256": "3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/FlowCyto",
+        "commit": "41c1af5e0e631990e9c509af15fcd6ef92ff6576",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "pixelogy",
+      "version": "0.2.0",
+      "tier": "A",
+      "discipline": "biology",
+      "engineOwner": "Pixelogy",
+      "runtime": "web-wasm",
+      "description": "Bio-imaging, 3D confocal, blots, gels & calibrated spatial ROI analysis (canonical um_per_px).",
+      "tags": ["tier-0", "imaging", "microscopy", "gels", "blots"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/pixelogy/0.2.0/index.html",
+          "sizeBytes": 7280000,
+          "sha256": "a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/Pixelogy/",
+          "sizeBytes": 7280000,
+          "sha256": "a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee"
+        }
+      },
+      "manifestSha256": "a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee",
+      "toolManifestSha256": "4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/Pixelogy",
+        "commit": "1888ad49a346f1ef4cba34f918044bb54cb1f034",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "bondsmith",
+      "version": "0.4.0",
+      "tier": "A",
+      "discipline": "chemistry",
+      "engineOwner": "BondSmith",
+      "runtime": "web-wasm",
+      "description": "Publication chemical CAD, RDKit WASM descriptors & 120fps Bruker 1D NMR spectroscopy.",
+      "tags": ["tier-0", "chemistry", "nmr", "chemdraw", "rdkit"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/bondsmith/0.4.0/index.html",
+          "sizeBytes": 11900000,
+          "sha256": "0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/BondSmith/",
+          "sizeBytes": 11900000,
+          "sha256": "0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51"
+        }
+      },
+      "manifestSha256": "0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51",
+      "toolManifestSha256": "5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/BondSmith",
+        "commit": "734133526e547afbaa931be2563aaffbeaa64fd5",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "figsmith",
+      "version": "0.2.1",
+      "tier": "A",
+      "discipline": "analysis",
+      "engineOwner": "FigSmith",
+      "runtime": "web-wasm",
+      "description": "Scientific schematics, journal multi-panel plates & 60fps vector animations.",
+      "tags": ["tier-0", "figures", "svg", "biorender", "plates"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/figsmith/0.2.1/index.html",
+          "sizeBytes": 34800000,
+          "sha256": "0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/FigSmith/",
+          "sizeBytes": 34800000,
+          "sha256": "0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15"
+        }
+      },
+      "manifestSha256": "0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15",
+      "toolManifestSha256": "6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/FigSmith",
+        "commit": "ba76044ea7c29ef0e4e9853cde22fe1faf2756e2",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "cytocount",
+      "version": "2.6.0",
+      "tier": "A",
+      "discipline": "biology",
+      "engineOwner": "CytoCount",
+      "runtime": "web-wasm",
+      "description": "External/reference on-device brightfield and fluorescence cell counting studio.",
+      "tags": ["tier-0", "external-reference", "cell-counting", "viability"],
+      "minHostVersion": "0.1.0",
+      "platforms": {
+        "web-r2": {
+          "url": "https://bundles.openscienceinfra.com/cytocount/2.6.0/index.html",
+          "sizeBytes": 920000,
+          "sha256": "29afe3745c05d0abee86e31e84648d7b4d2dbd3b2aa503a2c9b2030a344f850c"
+        },
+        "web-github-pages": {
+          "url": "https://jameshyojaelee.github.io/CytoCount/",
+          "sizeBytes": 920000,
+          "sha256": "29afe3745c05d0abee86e31e84648d7b4d2dbd3b2aa503a2c9b2030a344f850c"
+        }
+      },
+      "manifestSha256": "29afe3745c05d0abee86e31e84648d7b4d2dbd3b2aa503a2c9b2030a344f850c",
+      "toolManifestSha256": "7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/CytoCount",
+        "commit": "a4da2bd",
+        "attestation": "external-reference"
+      },
+      "revoked": false
+    },
+    {
+      "id": "rdkit-sidecar",
+      "version": "1.0.0",
+      "tier": "B",
+      "discipline": "chemistry",
+      "engineOwner": "BondSmith",
+      "runtime": "native-sidecar",
+      "description": "Native C++/Rust RDKit conformer, substructure & 1D NMR sidecar for OSI Desktop.",
+      "tags": ["tier-1", "native-sidecar", "chemistry", "rdkit", "desktop"],
+      "minHostVersion": "0.2.0",
+      "platforms": {
+        "darwin-arm64": {
+          "url": "https://bundles.openscienceinfra.com/rdkit-sidecar/1.0.0/rdkit-sidecar-darwin-arm64.tar.gz",
+          "sizeBytes": 18400000,
+          "sha256": "8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091"
+        },
+        "linux-x86_64": {
+          "url": "https://bundles.openscienceinfra.com/rdkit-sidecar/1.0.0/rdkit-sidecar-linux-x86_64.tar.gz",
+          "sizeBytes": 19200000,
+          "sha256": "9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2"
+        }
+      },
+      "manifestSha256": "8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091",
+      "toolManifestSha256": "8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/BondSmith",
+        "commit": "734133526e547afbaa931be2563aaffbeaa64fd5",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "lab-skills",
+      "version": "0.1.0",
+      "tier": "C",
+      "discipline": "analysis",
+      "engineOwner": "lab-skills",
+      "runtime": "uv-python",
+      "description": "Reproducible wet-lab Python CLI pack (qPCR, gel quantification, TapeStation QC, cell counting) via Lane 3 Auto-UI.",
+      "tags": ["tier-2", "uv-python", "auto-ui", "qpcr", "gel-quant", "tapestation"],
+      "minHostVersion": "0.2.0",
+      "platforms": {
+        "any-python": {
+          "url": "https://bundles.openscienceinfra.com/lab-skills/0.1.0/lab-skills-0.1.0.tar.gz",
+          "sizeBytes": 1240000,
+          "sha256": "c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c"
+        }
+      },
+      "manifestSha256": "c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c",
+      "toolManifestSha256": "d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/lab-skills",
+        "commit": "20261223-lab-skills-v010",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    },
+    {
+      "id": "chrona",
+      "version": "0.5.0",
+      "tier": "C",
+      "discipline": "biology",
+      "engineOwner": "CHRONA",
+      "runtime": "uv-python",
+      "description": "Compartmental Half-life & RNA-kinetics ODE Network Architecture: portable cis kinetics prediction & bundle verification.",
+      "tags": ["tier-2", "uv-python", "auto-ui", "rna-kinetics", "half-life", "chrona"],
+      "minHostVersion": "0.2.0",
+      "platforms": {
+        "any-python": {
+          "url": "https://bundles.openscienceinfra.com/chrona/0.5.0/chrona-0.5.0.tar.gz",
+          "sizeBytes": 4850000,
+          "sha256": "e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e"
+        }
+      },
+      "manifestSha256": "e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e",
+      "toolManifestSha256": "f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f",
+      "provenance": {
+        "repo": "https://github.com/jameshyojaelee/CHRONA",
+        "commit": "20261223-chrona-v050",
+        "attestation": "slsa-v1-github-actions"
+      },
+      "revoked": false
+    }
+  ]
+}

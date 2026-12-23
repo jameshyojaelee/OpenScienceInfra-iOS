@@ -28,9 +28,17 @@ export const SEVENTH_STUDIO: StudioEntry = {
   bundled: true,
 };
 
-/** Every generated studio forced to `bundled` (so launches navigate), plus App #7. */
+/** Every generated studio forced to local `bundled` entry (so unit tests stay invariant across R2 builds), plus App #7. */
 export function fixtureStudios(): StudioEntry[] {
-  return [...STUDIOS.map((s) => ({ ...s, bundled: true })), SEVENTH_STUDIO];
+  return [
+    ...STUDIOS.map((s) => ({
+      ...s,
+      entry: `./studios/${s.slug}/index.html`,
+      bundled: true,
+      deliveryMode: undefined,
+    })),
+    SEVENTH_STUDIO,
+  ];
 }
 
 export const FIXTURE_HANDOFF: HandoffPayload = {

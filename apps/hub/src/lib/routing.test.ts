@@ -97,9 +97,11 @@ describe('studio launch URL generation', () => {
     );
   });
 
-  it('every generated studio resolves to ./studios/<slug>/...', () => {
+  it('every generated studio resolves to ./studios/<slug>/... or its R2 bundle URL', () => {
     for (const s of STUDIOS) {
-      expect(buildStudioLaunchUrl(s)).toMatch(new RegExp(`^\\./studios/${s.slug}/`));
+      expect(buildStudioLaunchUrl(s)).toMatch(
+        new RegExp(`^(?:\\./studios/|https://bundles\\.openscienceinfra\\.com/)${s.slug}/`),
+      );
     }
   });
 
@@ -126,6 +128,9 @@ describe('studio launch URL generation', () => {
     expect(normalizeNavigationUrlForRuntime('./studios/sigcurve/index.html', true)).toBe(
       './studios/sigcurve/index.html',
     );
+    // R2 has no directory index, so a remote bundle URL keeps its file name.
+    const remote = 'https://bundles.openscienceinfra.com/sigcurve/0.3.2/index.html?handoff=h_1';
+    expect(normalizeNavigationUrlForRuntime(remote, false)).toBe(remote);
   });
 
   it('builds dot-free multi-file batch run URLs and osi.refs/1 manifests', () => {
@@ -145,5 +150,21 @@ describe('studio launch URL generation', () => {
     expect(manifest.schema).toBe('osi.refs/1');
     expect(manifest.files).toHaveLength(2);
     expect(manifest.files[0]?.path).not.toBe(manifest.files[1]?.path);
+  });
+
+  it('never appends local file, handoff, or run query parameters to remote HTTP(S) studio URLs', () => {
+    const remoteStudio = {
+      slug: 'pixelogy',
+      entry: 'https://bundles.openscienceinfra.com/pixelogy/0.2.0/index.html',
+    };
+    const url = buildStudioLaunchUrl(remoteStudio, {
+      filePath: 'OSI-Vault/Imaging/JaneDoe_MRN0012345.svs',
+      handoffId: 'h_99',
+      runId: 'run_secret',
+    });
+    expect(url).toBe('https://bundles.openscienceinfra.com/pixelogy/0.2.0/index.html');
+    expect(url).not.toContain('JaneDoe');
+    expect(url).not.toContain('handoff');
+    expect(url).not.toContain('run_secret');
   });
 });

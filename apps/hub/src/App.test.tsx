@@ -1,6 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import App from './App';
+import App, { runFromAutoUiResult } from './App';
+import type { AutoUiRunResult } from './components/AutoUiRenderer';
+import { acceptBlocker, buildReviewRecordV1, metricText } from './lib/runs';
 import { STUDIOS } from './lib/studios';
 import { FIXTURE_HANDOFF, SEVENTH_STUDIO, fakePlatform, fixtureStudios } from './test/fixtures';
 
@@ -173,5 +175,157 @@ describe('<App /> handoffs, vault and import', () => {
     expect(parsed.schema).toBe('osi.refs/1');
     expect(parsed.files).toHaveLength(2);
     expect(navigate).toHaveBeenLastCalledWith(expect.stringMatching(/^\.\/studios\/flowcyto\/index\.html\?run=run_/));
+  });
+});
+
+describe('<App /> r2-lazy studio launching', () => {
+  const R2 = 'https://bundles.openscienceinfra.com';
+  /** What `sync-studios.mjs --r2-decoupled` writes. */
+  const lazyStudios = () =>
+    fixtureStudios().map((s) =>
+      s.slug === SEVENTH_STUDIO.slug
+        ? s
+        : { ...s, deliveryMode: 'r2-lazy' as const, entry: `${R2}/${s.slug}/${s.version}/index.html` },
+    );
+  const answerWith = (status: number) => {
+    const fetchFn = vi.fn(async (_url: string, _init?: RequestInit) => new Response(null, { status }));
+    vi.stubGlobal('fetch', fetchFn);
+    return fetchFn;
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('opens the R2 bundle when R2 answers, and never puts local handoff/file params in the remote URL', async () => {
+    const fetchFn = answerWith(200);
+    const navigate = vi.fn();
+    render(<App studios={lazyStudios()} platform={fakePlatform()} navigate={navigate} />);
+    const item = await screen.findByTestId('handoff-item');
+    fireEvent.click(within(item).getByRole('button', { name: /Open in SigCurve/ }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(`${R2}/sigcurve/0.3.2/index.html`));
+    expect(navigate.mock.calls[0]?.[0]).not.toContain('handoff=');
+    expect(fetchFn).toHaveBeenCalledWith(`${R2}/sigcurve/0.3.2/index.html`, expect.objectContaining({ method: 'HEAD' }));
+  });
+
+  it('blocks remote r2-lazy launches and makes zero network requests when Strict Offline Mode is enabled', async () => {
+    const fetchFn = answerWith(200);
+    const navigate = vi.fn();
+    const pickFiles = vi.fn().mockResolvedValueOnce([
+      {
+        path: 'OSI-Vault/Imaging/JaneDoe_MRN0012345.svs',
+        name: 'JaneDoe_MRN0012345.svs',
+        extension: 'svs',
+        sizeBytes: 4096,
+      },
+    ]);
+    const getSystemInfo = vi.fn(async () => ({
+      deviceClass: 'desktop' as const,
+      osVersion: 'linux',
+      memoryTierMb: 8192,
+      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      vaultRoot: 'OSI-Vault',
+      strictOffline: true,
+      applePencilSupported: false,
+    }));
+    render(
+      <App
+        studios={lazyStudios()}
+        platform={fakePlatform({ getSystemInfo, pickFiles })}
+        navigate={navigate}
+      />,
+    );
+    const toggle = screen.getByRole('switch', { name: 'Strict Offline Mode' });
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+
+    fireEvent.click(screen.getByRole('button', { name: /Import/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /Files/ }));
+    });
+
+    expect(await screen.findByText(/Strict Offline Mode blocked loading Pixelogy/i)).toBeTruthy();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['answers 503', () => answerWith(503)],
+    ['is unreachable', () => vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('Failed to fetch'))))],
+  ])('opens the GitHub Pages copy when R2 %s', async (_name, stub) => {
+    stub();
+    const navigate = vi.fn();
+    render(<App studios={lazyStudios()} platform={fakePlatform()} navigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open pStash' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith('https://jameshyojaelee.github.io/pStash/'));
+  });
+
+  it('probes nothing for a studio that is bundled locally', async () => {
+    const fetchFn = answerWith(200);
+    const navigate = vi.fn();
+    render(<App studios={lazyStudios()} platform={fakePlatform()} navigate={navigate} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open SpectroLab' }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('./studios/spectrolab/index.html');
+    expect(fetchFn).not.toHaveBeenCalled();
+    await screen.findAllByTestId('handoff-item');
+  });
+
+  it('launches from the Store with the same fallback, also for a studio the Hub does not list', async () => {
+    answerWith(503);
+    const navigate = vi.fn();
+    const studios = lazyStudios().filter((s) => s.slug !== 'figsmith');
+    render(<App studios={studios} platform={fakePlatform()} navigate={navigate} />);
+    fireEvent.click(screen.getByTestId('nav-store'));
+    for (const [slug, url] of [
+      ['sigcurve', 'https://jameshyojaelee.github.io/SigCurve/'],
+      ['figsmith', 'https://jameshyojaelee.github.io/FigSmith/'],
+    ]) {
+      fireEvent.click(await screen.findByTestId(`store-launch-web-${slug}`));
+      await waitFor(() => expect(navigate).toHaveBeenLastCalledWith(url));
+    }
+  });
+});
+
+describe('runFromAutoUiResult', () => {
+  const result = (items: AutoUiRunResult['contactSheetItems'], over: Partial<AutoUiRunResult> = {}): AutoUiRunResult => ({
+    packId: 'lab-skills',
+    capabilityId: 'gel-quant',
+    status: 'ok',
+    privacyMode: 'summary_only',
+    summary: '',
+    table: { columns: [], rows: [] },
+    figure: { title: '', palette: 'okabe-ito', series: [] },
+    contactSheetItems: items,
+    ...over,
+  });
+  const base = { status: 'pass' as const, color: '#0072B2' };
+
+  it('uses explicit numbers only, and keeps text without inventing a value', () => {
+    const run = runFromAutoUiResult(
+      result([
+        { ...base, id: 'a', label: 'Slope', metric: 'from 5 points', numericValue: -3.32, unit: 'Cq' },
+        { ...base, id: 'b', label: 'Zero', metric: '', numericValue: 0 },
+        { ...base, id: 'c', label: 'Melt', metric: '1 of 24 wells has two peaks' },
+        { ...base, id: 'd', label: 'Bad', metric: 'n/a', numericValue: Number.NaN },
+      ]),
+    );
+    expect(run.items.map((i) => i.metrics[0]!.value)).toEqual([-3.32, 0, null, null]);
+    expect(run.items.map((i) => metricText(i, i.metrics[0]!))).toEqual(['-3.32 Cq', '0', '1 of 24 wells has two peaks', 'n/a']);
+    expect(run.items.every((i) => i.sizeBytes === 0 && i.sha256 === null)).toBe(true);
+  });
+
+  it('withholds lengths without a scale, and does not call a tool flag a low event count', () => {
+    const run = runFromAutoUiResult(
+      result(
+        [
+          { ...base, id: 'lane.1', label: 'Lane', metric: '', numericValue: 12, unit: 'µm', status: 'refused' },
+          { ...base, id: 'lane.2', label: 'Lane', metric: 'smeared', status: 'flag' },
+        ],
+        { calibration: { status: 'refused', um_per_px: null } },
+      ),
+    );
+    expect(metricText(run.items[0]!, run.items[0]!.metrics[0]!)).toBe('Withheld (no scale)');
+    expect(run.items.map((i) => i.flags[0]!.code)).toEqual(['uncalibrated_scale', 'flagged_by_tool']);
+    // The tool's IDs have dots. A review must still be possible.
+    for (const { artifactId } of run.items) {
+      expect(() => buildReviewRecordV1({ artifactId, decision: 'approved', blindedAtReview: true })).not.toThrow();
+    }
+    expect(acceptBlocker(run, run.items[1]!)).toBeNull();
   });
 });

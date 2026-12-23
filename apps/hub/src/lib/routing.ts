@@ -156,13 +156,25 @@ export function buildBatchRefsManifest(
   };
 }
 
+/** True when a URL targets a remote HTTP(S) host rather than the local app origin or `osiapp://`. */
+export function isRemoteUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim());
+}
+
 /**
- * Relative WKWebView URL for a studio, e.g.
+ * Launch URL for a studio, e.g.
  * `./studios/flowcyto/index.html?handoff=h_1&file=%2FVault%2Fa.fcs` or
  * `./studios/flowcyto/index.html?run=run_20261223_a1b2c3d4`.
+ *
+ * Privacy invariant: NEVER append local `file`, `handoff`, or `run` query parameters to a
+ * remote `http://` or `https://` URL (file names may contain PHI and IndexedDB Vaults are
+ * origin-scoped to the Hub anyway).
  */
 export function buildStudioLaunchUrl(studio: Pick<StudioEntry, 'slug' | 'entry'>, options: LaunchOptions = {}): string {
   const entry = studio.entry?.trim() || `./studios/${encodeURIComponent(studio.slug)}/index.html`;
+  if (isRemoteUrl(entry)) {
+    return entry;
+  }
   const params = new URLSearchParams();
   if (options.handoffId) params.set(LAUNCH_PARAM_HANDOFF, options.handoffId);
   if (options.filePath) params.set(LAUNCH_PARAM_FILE, options.filePath);
@@ -184,7 +196,8 @@ export type Navigate = (url: string) => void;
  * redirect to `/`, which causes iOS Safari Standalone PWAs to fail under a Service Worker.
  */
 export function normalizeNavigationUrlForRuntime(url: string, isNativeTauri: boolean): string {
-  if (isNativeTauri) return url;
+  // R2 serves exact object names. It has no `index.html` for a bare directory URL.
+  if (isNativeTauri || /^https?:\/\//i.test(url)) return url;
   return url.replace(/\/index\.html(?=[?#]|$)/i, '/');
 }
 
