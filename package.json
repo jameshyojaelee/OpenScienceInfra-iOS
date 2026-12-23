@@ -18,7 +18,7 @@
     "deploy:pwa": "npm run build:pwa && npx wrangler pages deploy apps/hub/dist --project-name openscienceinfra-app",
     "build:kit": "npm run build --workspace=@osi/mobile-kit",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "test": "node --test scripts/sync-studios.test.mjs && npm run test --workspaces --if-present",
     "check:ios-rust": "cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios",
     "check:ios-sim-rust": "cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-apple-ios-sim"
   },

@@ -1,0 +1,11 @@
+"$schema" = "schemas/schema.json"
+
+[[set]]
+identifier = "hub"
+description = """
+Hub-shell-only `plugin:osi-platform|*` privileges (`allow-set-strict-offline`).
+Never grant this permission set to studio sub-app capabilities.
+"""
+permissions = [
+  "allow-set-strict-offline",
+]

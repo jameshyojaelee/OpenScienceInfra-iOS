@@ -92,13 +92,23 @@ fn invoke_handler_registers_every_command() {
 }
 
 #[test]
-fn default_permission_allows_every_command() {
-    let allowed = quoted_in(&read("permissions/default.toml"), "permissions = [", "]");
+fn default_permission_excludes_strict_offline_and_union_with_hub_covers_all_commands() {
+    let default_allowed = quoted_in(&read("permissions/default.toml"), "permissions = [", "]");
+    assert!(
+        !default_allowed.contains("allow-set-strict-offline"),
+        "default studio permission set must NOT grant allow-set-strict-offline"
+    );
+    let hub_allowed = quoted_in(&read("permissions/hub.toml"), "permissions = [", "]");
+    assert!(
+        hub_allowed.contains("allow-set-strict-offline"),
+        "hub permission set must grant allow-set-strict-offline"
+    );
+    let combined: BTreeSet<String> = default_allowed.union(&hub_allowed).cloned().collect();
     let expected: BTreeSet<String> = build_rs_commands()
         .iter()
         .map(|c| format!("allow-{}", c.replace('_', "-")))
         .collect();
-    assert_eq!(allowed, expected);
+    assert_eq!(combined, expected);
 }
 
 #[test]
@@ -224,6 +234,16 @@ fn bridge_ts_responses_serialize() {
         metadata: None,
         size_bytes: 1,
         consumed_at_iso: None,
+        protocol: Some("osi-handoff-v2".into()),
+        payload_contract: None,
+        sha256: Some("a".repeat(64)),
+        clean_sha256: None,
+        source_uri: None,
+        source_rev: None,
+        app_version: None,
+        recipe_sha256: None,
+        raw_input_sha256s: None,
+        attached_files: None,
     };
     let v = serde_json::to_value(&payload).unwrap();
     for key in [

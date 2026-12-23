@@ -132,4 +132,46 @@ describe('<App /> handoffs, vault and import', () => {
     expect(await screen.findByText('Couldn’t list the shared vault.')).toBeTruthy();
     expect(screen.queryAllByTestId('vault-file')).toHaveLength(0);
   });
+
+  it('launches multi-file same-studio batch via osi-refs.json Run ID instead of collapsing to 1 file', async () => {
+    const navigate = vi.fn();
+    const vaultWriteBytes = vi.fn().mockResolvedValue({
+      path: 'OSI-Vault/Handoff/Runs/run_test/osi-refs.json',
+      name: 'osi-refs.json',
+      extension: 'json',
+      sizeBytes: 256,
+    });
+    const pickFiles = vi.fn().mockResolvedValue([
+      { path: 'OSI-Vault/Cytometry/A/Tube_001.fcs', name: 'Tube_001.fcs', extension: 'fcs', sizeBytes: 10 },
+      { path: 'OSI-Vault/Cytometry/B/Tube_001.fcs', name: 'Tube_001.fcs', extension: 'fcs', sizeBytes: 20 },
+    ]);
+    render(
+      <App
+        studios={fixtureStudios()}
+        platform={fakePlatform({ pickFiles, vaultWriteBytes })}
+        navigate={navigate}
+      />,
+    );
+    await screen.findAllByTestId('handoff-item');
+
+    fireEvent.click(screen.getByRole('button', { name: /Import/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /Files/ }));
+    });
+
+    const batchBtn = await screen.findByTestId('open-batch-btn');
+    expect(batchBtn.textContent).toContain('Open all 2 files as batch in FlowCyto');
+    await act(async () => {
+      fireEvent.click(batchBtn);
+    });
+
+    expect(vaultWriteBytes).toHaveBeenCalledTimes(1);
+    const [studioArg, relNameArg, b64Arg] = vaultWriteBytes.mock.calls[0]!;
+    expect(studioArg).toBe('handoff');
+    expect(relNameArg).toMatch(/^Runs\/run_[0-9]+_[a-z0-9]+\/osi-refs\.json$/);
+    const parsed = JSON.parse(atob(b64Arg));
+    expect(parsed.schema).toBe('osi.refs/1');
+    expect(parsed.files).toHaveLength(2);
+    expect(navigate).toHaveBeenLastCalledWith(expect.stringMatching(/^\.\/studios\/flowcyto\/index\.html\?run=run_/));
+  });
 });

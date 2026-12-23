@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "hub-shell",
+  "description": "Hub-shell-only capability granting osi-platform:hub (allow-set-strict-offline). Runtime URL isolation in tauri-plugin-osi-platform further blocks any /studios/<slug>/ page from invoking set_strict_offline.",
+  "windows": ["main"],
+  "permissions": [
+    "osi-platform:hub"
+  ]
+}

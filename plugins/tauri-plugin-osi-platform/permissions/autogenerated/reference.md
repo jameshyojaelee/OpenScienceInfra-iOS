@@ -1,12 +1,12 @@
 ## Default Permission
 
-Grants every `plugin:osi-platform|*` command from STUDIO_CONTRACT.md section 4 to the
-webviews the host capability lists (the hub and every studio webview).
+Default studio-safe `plugin:osi-platform|*` permissions. Intentionally omits
+`allow-set-strict-offline` so mounted studio sub-apps cannot downgrade Strict Offline Mode;
+Hub-only privileges live in `osi-platform:hub`.
 
 #### This default permission set includes the following:
 
 - `allow-get-system-info`
-- `allow-set-strict-offline`
 - `allow-pick-files`
 - `allow-pick-folder`
 - `allow-save-or-share-file`
@@ -551,6 +551,21 @@ Enables the write_clipboard_multi_uti command without any pre-configured scope.
 <td>
 
 Denies the write_clipboard_multi_uti command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:hub`
+
+</td>
+<td>
+
+Hub-shell-only `plugin:osi-platform|*` privileges (`allow-set-strict-offline`).
+Never grant this permission set to studio sub-app capabilities.
+
 
 </td>
 </tr>

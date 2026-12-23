@@ -1,4 +1,4 @@
-//! The shared OSI Vault: `<root>/{Plasmids,Cytometry,Imaging,Chemistry,Stats,Figures,Handoff}`.
+//! The shared OSI Vault: `<root>/{Plasmids,Cytometry,Imaging,CellCounts,Chemistry,Stats,Figures,Handoff}`.
 //!
 //! Every path that enters from the webview is checked here:
 //! * names supplied by a studio are rejected (not rewritten) unless every component is a plain,
@@ -32,18 +32,30 @@ const MAX_COMPONENT_BYTES: usize = 255;
 const MAX_LIST_DEPTH: usize = 8;
 const MAX_LIST_ENTRIES: usize = 10_000;
 
-/// Studio slug -> vault folder. Extend this table when studio #7+ joins the suite.
+/// Studio slug -> vault folder. Matches `studios.lock.json` and OSI v2 Vault layout.
 pub const STUDIO_FOLDERS: &[(&str, &str)] = &[
     ("pstash", "Plasmids"),
     ("flowcyto", "Cytometry"),
     ("pixelogy", "Imaging"),
+    ("cytocount", "CellCounts"),
     ("bondsmith", "Chemistry"),
     ("sigcurve", "Stats"),
     ("figsmith", "Figures"),
     ("handoff", HANDOFF_FOLDER),
 ];
 
-/// Resolves a studio slug (`pstash`) or a folder name (`Plasmids`, any case) to its folder.
+/// Validates a dynamic App #8+ studio slug (`^[a-z0-9][a-z0-9-]{0,31}$`).
+pub fn is_valid_studio_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 32
+        && !slug.starts_with('-')
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Resolves a studio slug (`pstash`, `cytocount`) or a folder name (`Plasmids`, `CellCounts`,
+/// any case) to its canonical vault folder.
 pub fn studio_folder(slug_or_folder: &str) -> Result<&'static str> {
     let wanted = slug_or_folder.trim();
     STUDIO_FOLDERS
@@ -55,20 +67,40 @@ pub fn studio_folder(slug_or_folder: &str) -> Result<&'static str> {
         .ok_or_else(|| Error::UnknownStudio(slug_or_folder.to_string()))
 }
 
+/// Resolves a canonical studio folder OR a dynamic `apps/<slug>` (`Apps/<slug>`) path for App #8+.
+pub fn studio_folder_path(slug_or_folder: &str) -> Result<String> {
+    if let Ok(known) = studio_folder(slug_or_folder) {
+        return Ok(known.to_string());
+    }
+    let trimmed = slug_or_folder.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("apps/")
+        .or_else(|| trimmed.strip_prefix("Apps/"))
+    {
+        if is_valid_studio_slug(rest) {
+            return Ok(format!("Apps/{rest}"));
+        }
+    }
+    Err(Error::UnknownStudio(slug_or_folder.to_string()))
+}
+
 /// Routes an imported file to a studio folder by extension (used when `pick_files` is called
 /// without a `studioSlug`). `None` means "no studio claims it": it goes to `Handoff/Imports`.
 pub fn folder_for_extension(extension: &str) -> Option<&'static str> {
     let ext = extension.trim_start_matches('.').to_ascii_lowercase();
     let folder = match ext.as_str() {
-        "pstash" | "dna" | "gb" | "gbk" | "genbank" | "ape" | "fasta" | "fa" | "fna" | "faa"
-        | "fastq" | "fq" | "ab1" | "abi" | "scf" | "embl" | "sbd" | "snapgene" => "Plasmids",
-        "fcs" | "lmd" | "wsp" | "flowcyto" => "Cytometry",
-        "tif" | "tiff" | "ome" | "zarr" | "czi" | "nd2" | "lif" | "lsm" | "ims" | "oib" | "oif"
-        | "dng" | "png" | "jpg" | "jpeg" | "heic" | "bmp" | "pixelogy" => "Imaging",
-        "mol" | "mol2" | "sdf" | "smi" | "smiles" | "pdb" | "cif" | "mmcif" | "xyz" | "cdx"
-        | "cdxml" | "jdx" | "dx" | "fid" | "ser" | "mnova" | "bondsmith" => "Chemistry",
+        "pstash" | "dna" | "rna" | "prot" | "ftrs" | "gb" | "gbk" | "genbank" | "ape"
+        | "fasta" | "fa" | "fna" | "faa" | "fastq" | "fq" | "ab1" | "abi" | "scf" | "ztr"
+        | "gff" | "gff3" | "xdna" | "embl" | "sbd" | "sbol" | "snapgene" => "Plasmids",
+        "fcs" | "lmd" | "wsp" | "flowcyto" | "acs" => "Cytometry",
+        "tif" | "tiff" | "btf" | "ome" | "zarr" | "czi" | "nd2" | "lif" | "lsm" | "ims"
+        | "oib" | "oif" | "svs" | "qptiff" | "dcm" | "nii" | "gel" | "dng" | "png" | "jpg"
+        | "jpeg" | "heic" | "heif" | "bmp" | "gif" | "pixelogy" => "Imaging",
+        "chem" | "chemz" | "mol" | "mol2" | "sdf" | "smi" | "smiles" | "pdb" | "cif" | "mmcif"
+        | "xyz" | "cdx" | "cdxml" | "jdx" | "dx" | "jcamp" | "fid" | "ser" | "mnova"
+        | "bondsmith" => "Chemistry",
         "csv" | "tsv" | "txt" | "xlsx" | "xls" | "pzfx" | "prism" | "sav" | "sigcurve" => "Stats",
-        "svg" | "pdf" | "eps" | "ai" | "figsmith" => "Figures",
+        "svg" | "pdf" | "eps" | "ai" | "figsmith" | "figsmithz" => "Figures",
         _ => return None,
     };
     Some(folder)
@@ -386,11 +418,12 @@ impl Vault {
     }
 
     /// Validates `relative_name` and returns the absolute destination inside the studio folder,
-    /// creating intermediate directories.
+    /// creating intermediate directories. Supports canonical folders and dynamic `Apps/<slug>`.
     pub fn resolve_for_write(&self, studio_slug: &str, relative_name: &str) -> Result<PathBuf> {
-        let folder = studio_folder(studio_slug)?;
+        let folder = studio_folder_path(studio_slug)?;
         let relative = validate_relative_name(relative_name)?;
-        let base = self.folder_dir(folder);
+        let base = self.folder_dir(&folder);
+        fs::create_dir_all(&base)?;
         let target = base.join(&relative);
         // Check before creating anything, then again after, in case a parent is a symlink.
         self.ensure_within(&base, &target)?;
@@ -404,6 +437,20 @@ impl Vault {
             )));
         }
         Ok(target)
+    }
+
+    /// Writes an OSI v2 study design artifact (`samples.csv` or `design.json`) at the Vault root
+    /// without colliding with hidden internals.
+    pub fn write_design_file(&self, file_name: &str, bytes: &[u8]) -> Result<PickedFile> {
+        if file_name != "samples.csv" && file_name != "design.json" {
+            return Err(Error::InvalidPath(format!(
+                "design file must be samples.csv or design.json, got {file_name:?}"
+            )));
+        }
+        let target = self.root.join(file_name);
+        self.ensure_within(&self.root, &target)?;
+        atomic_write(&target, bytes)?;
+        Ok(picked_file(&target))
     }
 
     /// `vault_write_bytes`: atomic write (replacing an existing file of the same name).
@@ -422,13 +469,16 @@ impl Vault {
     /// Hidden entries are skipped; directories containing [`PACKAGE_MARKER`] or whose name has an
     /// extension (`*.zarr`) are reported as one item.
     pub fn list(&self, studio_slug: Option<&str>) -> Result<Vec<PickedFile>> {
-        let folders: Vec<&str> = match studio_slug {
-            Some(slug) if !slug.trim().is_empty() => vec![studio_folder(slug)?],
-            _ => STUDIO_FOLDERS.iter().map(|(_, f)| *f).collect(),
+        let folders: Vec<String> = match studio_slug {
+            Some(slug) if !slug.trim().is_empty() => vec![studio_folder_path(slug)?],
+            _ => STUDIO_FOLDERS
+                .iter()
+                .map(|(_, f)| (*f).to_string())
+                .collect(),
         };
         let mut out = Vec::new();
         for folder in folders {
-            let dir = self.folder_dir(folder);
+            let dir = self.folder_dir(&folder);
             if dir.is_dir() {
                 walk(&dir, 0, &mut out)?;
             }
@@ -487,12 +537,13 @@ mod tests {
     }
 
     #[test]
-    fn open_creates_all_seven_folders() {
+    fn open_creates_all_eight_folders() {
         let (_d, v) = vault();
         for folder in [
             "Plasmids",
             "Cytometry",
             "Imaging",
+            "CellCounts",
             "Chemistry",
             "Stats",
             "Figures",
@@ -507,11 +558,14 @@ mod tests {
         assert_eq!(studio_folder("pstash").unwrap(), "Plasmids");
         assert_eq!(studio_folder("flowcyto").unwrap(), "Cytometry");
         assert_eq!(studio_folder("pixelogy").unwrap(), "Imaging");
+        assert_eq!(studio_folder("cytocount").unwrap(), "CellCounts");
+        assert_eq!(studio_folder("CellCounts").unwrap(), "CellCounts");
         assert_eq!(studio_folder("bondsmith").unwrap(), "Chemistry");
         assert_eq!(studio_folder("sigcurve").unwrap(), "Stats");
         assert_eq!(studio_folder("figsmith").unwrap(), "Figures");
         assert_eq!(studio_folder("Handoff").unwrap(), "Handoff");
         assert_eq!(studio_folder("PLASMIDS").unwrap(), "Plasmids");
+        assert_eq!(studio_folder_path("apps/elisalab").unwrap(), "Apps/elisalab");
         assert!(matches!(
             studio_folder("unknown"),
             Err(Error::UnknownStudio(_))
@@ -520,6 +574,23 @@ mod tests {
             studio_folder("../Plasmids"),
             Err(Error::UnknownStudio(_))
         ));
+    }
+
+    #[test]
+    fn cytocount_and_design_files_round_trip() {
+        let (_d, v) = vault();
+        let f = v
+            .write_bytes("cytocount", "slide_01.heic", b"HEICDATA")
+            .unwrap();
+        assert!(Path::new(&f.path).starts_with(v.root().join("CellCounts")));
+        let (_, bytes) = v.read_bytes(&f.path).unwrap();
+        assert_eq!(bytes, b"HEICDATA");
+
+        let design = v
+            .write_design_file("samples.csv", b"sampleId,unitId,condition\ns1,m1,ctrl\n")
+            .unwrap();
+        assert_eq!(design.name, "samples.csv");
+        assert!(v.write_design_file(".hidden.csv", b"x").is_err());
     }
 
     #[test]

@@ -61,10 +61,24 @@ fn context_with_plugin_acl() -> tauri::Context<tauri::test::MockRuntime> {
         "permissions": serde_json::to_value(default_perms).unwrap()
     }))
     .unwrap();
+    let hub_toml: toml::Value = toml::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/permissions/hub.toml"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let hub_perms = hub_toml["set"][0]["permissions"].clone();
+    let hub_set: PermissionSet = serde_json::from_value(json!({
+        "identifier": "hub", "description": "hub",
+        "permissions": serde_json::to_value(hub_perms).unwrap()
+    }))
+    .unwrap();
     let manifest = Manifest {
         default_permission: Some(default),
         permissions,
-        permission_sets: BTreeMap::new(),
+        permission_sets: BTreeMap::from([("hub".to_string(), hub_set)]),
         global_scope_schema: None,
     };
     let mut ctx = mock_context(noop_assets());
@@ -112,7 +126,8 @@ fn commands_round_trip_through_ipc() {
     app.add_capability(
         tauri::ipc::CapabilityBuilder::new("osi-test")
             .window("main")
-            .permission("osi-platform:default"),
+            .permission("osi-platform:default")
+            .permission("osi-platform:hub"),
     )
     .expect("capability resolves against the plugin manifest");
     let w = WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -219,4 +234,69 @@ fn commands_round_trip_through_ipc() {
             "{cmd}: {err}"
         );
     }
+
+    // Studio webviews cannot impersonate another studio's Vault folder, spoof handoff source,
+    // or toggle Strict Offline Mode (P0-OSI-4 & P0-OSI-5).
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new("studio-test")
+            .window("studio-flowcyto")
+            .permission("osi-platform:default"),
+    )
+    .expect("studio capability resolves");
+    let studio_win = WebviewWindowBuilder::new(
+        &app,
+        "studio-flowcyto",
+        tauri::WebviewUrl::App("studios/flowcyto/index.html".into()),
+    )
+    .build()
+    .unwrap();
+
+    // Allowed: writing to own studio folder
+    let own_write = invoke(
+        &studio_win,
+        "vault_write_bytes",
+        json!({"studioSlug": "flowcyto", "relativeName": "run1.fcs", "bytesBase64": b64.encode("FCS")}),
+    );
+    assert!(own_write.is_ok(), "own write failed: {own_write:?}");
+
+    // Denied: cross-studio vault write
+    let cross_write = invoke(
+        &studio_win,
+        "vault_write_bytes",
+        json!({"studioSlug": "pstash", "relativeName": "hijack.gb", "bytesBase64": b64.encode("BAD")}),
+    )
+    .unwrap_err();
+    assert!(
+        cross_write.as_str().unwrap().contains("permission denied"),
+        "expected cross-studio denial, got: {cross_write}"
+    );
+
+    // Denied: handoff source spoofing
+    let spoof_handoff = invoke(
+        &studio_win,
+        "create_handoff",
+        json!({"input": {"fromStudio": "pstash", "toStudio": "figsmith", "mimeType": "text/csv",
+                         "label": "spoof", "fileName": "spoof.csv", "bytesBase64": b64.encode("a,b")}}),
+    )
+    .unwrap_err();
+    assert!(
+        spoof_handoff.as_str().unwrap().contains("permission denied"),
+        "expected handoff spoof denial, got: {spoof_handoff}"
+    );
+
+    // Denied: studio sub-app cannot call set_strict_offline (neither ACL nor runtime allows it)
+    let studio_offline = invoke(&studio_win, "set_strict_offline", json!({"enabled": false}));
+    assert!(
+        studio_offline.is_err(),
+        "studio must not be permitted to toggle Strict Offline Mode"
+    );
+
+    // CytoCount studio writes cleanly into CellCounts/
+    let cyto_write = invoke(
+        &w,
+        "vault_write_bytes",
+        json!({"studioSlug": "cytocount", "relativeName": "slide1.heic", "bytesBase64": b64.encode("HEIC")}),
+    )
+    .expect("cytocount vault write");
+    assert!(cyto_write["path"].as_str().unwrap().contains("CellCounts"));
 }

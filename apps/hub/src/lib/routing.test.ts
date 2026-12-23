@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  batchManifestRelativeName,
+  buildBatchRefsManifest,
   buildStudioLaunchUrl,
+  createBatchRunId,
   extensionCandidates,
   LAUNCH_PARAM_FILE,
   LAUNCH_PARAM_HANDOFF,
+  LAUNCH_PARAM_RUN,
   normalizeNavigationUrlForRuntime,
   openStudio,
   routeFileToStudio,
@@ -16,8 +20,11 @@ describe('extension -> studio routing (generated studios.json)', () => {
     ['pUC19-EGFP.dna', 'pstash'],
     ['PBMC_stim.fcs', 'flowcyto'],
     ['HeLa_confocal.ome.tif', 'pixelogy'],
+    ['hemocytometer_slide.HEIC', 'pixelogy'],
+    ['slide_photo.heif', 'pixelogy'],
     ['scaffold.chemz', 'bondsmith'],
     ['IC50_curve.pzfx', 'sigcurve'],
+    ['assay_results.csv', 'sigcurve'],
     ['Fig2_mechanism.figsmith', 'figsmith'],
   ])('%s -> %s', (fileName, slug) => {
     expect(routeFileToStudio(fileName, STUDIOS)?.slug).toBe(slug);
@@ -119,5 +126,24 @@ describe('studio launch URL generation', () => {
     expect(normalizeNavigationUrlForRuntime('./studios/sigcurve/index.html', true)).toBe(
       './studios/sigcurve/index.html',
     );
+  });
+
+  it('builds dot-free multi-file batch run URLs and osi.refs/1 manifests', () => {
+    expect(LAUNCH_PARAM_RUN).toBe('run');
+    const runId = createBatchRunId();
+    expect(runId).toMatch(/^run_[0-9]+_[a-z0-9]+$/);
+    expect(runId).not.toContain('.');
+    expect(batchManifestRelativeName(runId)).toBe(`Runs/${runId}/osi-refs.json`);
+
+    const url = buildStudioLaunchUrl(flowcyto, { runId });
+    expect(url).toBe(`./studios/flowcyto/index.html?run=${runId}`);
+
+    const manifest = buildBatchRefsManifest(runId, 'flowcyto', [
+      { path: 'OSI-Vault/Cytometry/FolderA/Tube_001.fcs', name: 'Tube_001.fcs', extension: 'fcs', sizeBytes: 100, sha256: 'a'.repeat(64) },
+      { path: 'OSI-Vault/Cytometry/FolderB/Tube_001.fcs', name: 'Tube_001.fcs', extension: 'fcs', sizeBytes: 120, sha256: 'b'.repeat(64) },
+    ]);
+    expect(manifest.schema).toBe('osi.refs/1');
+    expect(manifest.files).toHaveLength(2);
+    expect(manifest.files[0]?.path).not.toBe(manifest.files[1]?.path);
   });
 });

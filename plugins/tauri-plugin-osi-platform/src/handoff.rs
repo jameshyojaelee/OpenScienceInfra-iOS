@@ -1,7 +1,9 @@
-//! Cross-studio handoffs persisted as `OSI-Vault/Handoff/<uuid>/{handoff.json, <payload>}`.
+//! Cross-studio handoffs persisted as `OSI-Vault/Handoff/<uuid>/{envelope.json, handoff.json, <payload>}`.
 //!
-//! * `handoff.json` is canonical JSON (keys sorted at every depth, no insignificant
-//!   whitespace, UTF-8), so two hosts writing the same record produce identical bytes.
+//! * Implements `osi-handoff-v2` (canonical JSON `envelope.json` with SHA-256 integrity,
+//!   closed payload contracts, open studio slugs, `sourceUri`/`sourceRev`/`appVersion`/
+//!   `attachedFiles[]`, and `application/vnd.osi.artifact-ref+json` Vault-reference mode)
+//!   while maintaining 100% dual-read/write compatibility with v1 `handoff.json`.
 //! * The manifest stores only vault-relative names: iOS moves the app container on updates,
 //!   so absolute `filePath` values are rebuilt from the current vault root on every read.
 //! * A handoff is assembled in a hidden sibling directory and published with one directory
@@ -12,18 +14,33 @@ use std::{fs, path::Path};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{
     error::{Error, Result},
-    models::{CreateHandoffInput, HandoffPayload},
-    vault::{atomic_write, sanitize_file_name, Vault, HANDOFF_FOLDER},
+    models::{CreateHandoffInput, HandoffAttachedFile, HandoffPayload},
+    vault::{atomic_write, sanitize_file_name, validate_relative_name, Vault, HANDOFF_FOLDER},
 };
 
 pub const MANIFEST_NAME: &str = "handoff.json";
+pub const ENVELOPE_NAME: &str = "envelope.json";
+pub const HANDOFF_PROTOCOL_V2: &str = "osi-handoff-v2";
+pub const ARTIFACT_REF_MIME: &str = "application/vnd.osi.artifact-ref+json";
 pub const MAX_HANDOFF_BYTES: usize = 512 * 1024 * 1024;
 const MAX_LABEL_CHARS: usize = 512;
 
-/// On-disk record (schema v1). Never contains absolute paths.
+/// Closed OSI v2 payload contracts (SPEC §3.5).
+pub const ALLOWED_PAYLOAD_CONTRACTS: &[&str] = &[
+    "osi.panel.svg/1",
+    "osi.panel.svg-raster/1",
+    "osi.panel.png/1",
+    "osi.table/1",
+    "osi.plate/1",
+    "osi.roi/1",
+    "osi.design/1",
+];
+
+/// On-disk record (v1 & `osi-handoff-v2`). Never contains absolute paths.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffRecord {
@@ -40,6 +57,60 @@ pub struct HandoffRecord {
     pub metadata: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumed_at_iso: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_contract: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_rev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_input_sha256s: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_files: Option<Vec<HandoffAttachedFile>>,
+}
+
+/// Computes lowercase 64-char hex SHA-256 digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn validate_sha256_hex(value: &str, field: &str) -> Result<()> {
+    let ok = value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "{field} must be a 64-char lowercase hex SHA-256, got {value:?}"
+        )))
+    }
+}
+
+pub fn validate_payload_contract(contract: &str) -> Result<()> {
+    if ALLOWED_PAYLOAD_CONTRACTS.contains(&contract) {
+        Ok(())
+    } else {
+        Err(Error::InvalidArgument(format!(
+            "unsupported payloadContract {contract:?}"
+        )))
+    }
 }
 
 /// Serializes any JSON value canonically: object keys sorted bytewise at every depth, no
@@ -170,24 +241,42 @@ fn to_payload(vault: &Vault, record: HandoffRecord) -> HandoffPayload {
         metadata: record.metadata,
         size_bytes: record.size_bytes,
         consumed_at_iso: record.consumed_at_iso,
+        protocol: record.protocol,
+        payload_contract: record.payload_contract,
+        sha256: record.sha256,
+        clean_sha256: record.clean_sha256,
+        source_uri: record.source_uri,
+        source_rev: record.source_rev,
+        app_version: record.app_version,
+        recipe_sha256: record.recipe_sha256,
+        raw_input_sha256s: record.raw_input_sha256s,
+        attached_files: record.attached_files,
     }
 }
 
 fn write_manifest(dir: &Path, record: &HandoffRecord) -> Result<()> {
     let json = canonical_json(&serde_json::to_value(record)?);
+    atomic_write(&dir.join(ENVELOPE_NAME), json.as_bytes())?;
     atomic_write(&dir.join(MANIFEST_NAME), json.as_bytes())
 }
 
 fn read_record(vault: &Vault, id: &uuid::Uuid) -> Result<HandoffRecord> {
     let id = id.hyphenated().to_string();
     let dir = vault.folder_dir(HANDOFF_FOLDER).join(&id);
-    let raw = fs::read(dir.join(MANIFEST_NAME)).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::NotFound(format!("handoff {id}"))
-        } else {
-            Error::Io(e)
+    // OSI v2 dual-read: prefer `envelope.json`, fall back to legacy `handoff.json`.
+    let raw = match fs::read(dir.join(ENVELOPE_NAME)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::read(dir.join(MANIFEST_NAME)).map_err(|e2| {
+                if e2.kind() == std::io::ErrorKind::NotFound {
+                    Error::NotFound(format!("handoff {id}"))
+                } else {
+                    Error::Io(e2)
+                }
+            })?
         }
-    })?;
+        Err(e) => return Err(Error::Io(e)),
+    };
     let record: HandoffRecord = serde_json::from_slice(&raw)?;
     if record.handoff_id != id {
         return Err(Error::InvalidArgument(format!(
@@ -195,14 +284,29 @@ fn read_record(vault: &Vault, id: &uuid::Uuid) -> Result<HandoffRecord> {
         )));
     }
     // A manifest is data too: never trust its file name to stay inside the handoff dir.
-    crate::vault::validate_relative_name(&record.file_name)?;
-    if record.file_name.contains('/') || record.file_name == MANIFEST_NAME {
+    validate_relative_name(&record.file_name)?;
+    if record.file_name.contains('/')
+        || record.file_name == MANIFEST_NAME
+        || record.file_name == ENVELOPE_NAME
+    {
         return Err(Error::InvalidPath(record.file_name));
     }
     Ok(record)
 }
 
-/// `create_handoff`.
+fn validate_attached_files(files: &[HandoffAttachedFile]) -> Result<()> {
+    for f in files {
+        validate_relative_name(&f.path)?;
+        validate_mime_type(&f.mime_type)?;
+        validate_sha256_hex(&f.sha256, "attachedFiles[].sha256")?;
+        if f.name.is_empty() || f.name.chars().any(|c| c.is_control()) {
+            return Err(Error::InvalidArgument("invalid attached file name".into()));
+        }
+    }
+    Ok(())
+}
+
+/// `create_handoff` (emits `osi-handoff-v2` `envelope.json` + v1 `handoff.json` compat).
 pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload> {
     validate_studio_id(&input.from_studio, "fromStudio")?;
     validate_studio_id(&input.to_studio, "toStudio")?;
@@ -219,6 +323,23 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
             ));
         }
     }
+    if let Some(contract) = input.payload_contract.as_deref() {
+        validate_payload_contract(contract)?;
+    }
+    if let Some(clean) = input.clean_sha256.as_deref() {
+        validate_sha256_hex(clean, "cleanSha256")?;
+    }
+    if let Some(recipe) = input.recipe_sha256.as_deref() {
+        validate_sha256_hex(recipe, "recipeSha256")?;
+    }
+    if let Some(inputs) = input.raw_input_sha256s.as_deref() {
+        for h in inputs {
+            validate_sha256_hex(h, "rawInputSha256s[]")?;
+        }
+    }
+    if let Some(attached) = input.attached_files.as_deref() {
+        validate_attached_files(attached)?;
+    }
     if input.bytes_base64.len() > MAX_HANDOFF_BYTES / 3 * 4 + 4 {
         return Err(Error::TooLarge(format!(
             "handoff payload exceeds {MAX_HANDOFF_BYTES} bytes"
@@ -226,14 +347,37 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(input.bytes_base64.as_bytes())?;
 
+    // Artifact-reference mode (`application/vnd.osi.artifact-ref+json`) lets multi-GB datasets
+    // pass by validated Vault-relative JSON reference without hitting base64 IPC limits.
+    if input
+        .mime_type
+        .split(';')
+        .next()
+        .map(str::trim)
+        .is_some_and(|m| m.eq_ignore_ascii_case(ARTIFACT_REF_MIME))
+    {
+        let parsed: Value = serde_json::from_slice(&bytes).map_err(|e| {
+            Error::InvalidArgument(format!("invalid artifact-ref JSON payload: {e}"))
+        })?;
+        let obj = parsed.as_object().ok_or_else(|| {
+            Error::InvalidArgument("artifact-ref payload must be a JSON object".into())
+        })?;
+        if let Some(rel) = obj.get("vaultPath").and_then(Value::as_str) {
+            validate_relative_name(rel)?;
+        }
+    }
+
     let mut file_name = sanitize_file_name(&input.file_name, "payload.bin");
-    if file_name.eq_ignore_ascii_case(MANIFEST_NAME) {
+    if file_name.eq_ignore_ascii_case(MANIFEST_NAME)
+        || file_name.eq_ignore_ascii_case(ENVELOPE_NAME)
+    {
         file_name = format!("payload-{file_name}");
     }
 
+    let payload_sha256 = sha256_hex(&bytes);
     let id = uuid::Uuid::new_v4().hyphenated().to_string();
     let record = HandoffRecord {
-        schema_version: 1,
+        schema_version: 2,
         handoff_id: id.clone(),
         from_studio: input.from_studio,
         to_studio: input.to_studio,
@@ -244,6 +388,16 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
         created_at_iso: now_iso(),
         metadata: input.metadata.filter(|m| !m.is_null()),
         consumed_at_iso: None,
+        protocol: Some(HANDOFF_PROTOCOL_V2.to_string()),
+        payload_contract: input.payload_contract,
+        sha256: Some(payload_sha256),
+        clean_sha256: input.clean_sha256,
+        source_uri: input.source_uri,
+        source_rev: input.source_rev,
+        app_version: input.app_version,
+        recipe_sha256: input.recipe_sha256,
+        raw_input_sha256s: input.raw_input_sha256s,
+        attached_files: input.attached_files,
     };
 
     let handoff_root = vault.folder_dir(HANDOFF_FOLDER);
@@ -263,7 +417,8 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
     Ok(to_payload(vault, record))
 }
 
-/// `consume_handoff`: returns the payload bytes and stamps `consumedAtIso` the first time.
+/// `consume_handoff`: verifies payload size & SHA-256 (when recorded), returns the payload
+/// bytes, and stamps `consumedAtIso` the first time.
 pub fn consume(vault: &Vault, handoff_id: &str) -> Result<(HandoffPayload, Vec<u8>)> {
     let id = parse_handoff_id(handoff_id)?;
     let mut record = read_record(vault, &id)?;
@@ -277,6 +432,14 @@ pub fn consume(vault: &Vault, handoff_id: &str) -> Result<(HandoffPayload, Vec<u
             bytes.len(),
             record.size_bytes
         )));
+    }
+    if let Some(expected_sha) = record.sha256.as_deref() {
+        let actual_sha = sha256_hex(&bytes);
+        if actual_sha != expected_sha {
+            return Err(Error::InvalidArgument(format!(
+                "handoff {handoff_id} sha256 mismatch: expected {expected_sha}, got {actual_sha}"
+            )));
+        }
     }
     if record.consumed_at_iso.is_none() {
         record.consumed_at_iso = Some(now_iso());
@@ -337,6 +500,14 @@ mod tests {
             file_name: file_name.into(),
             bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
             metadata: Some(json!({"zeta": 1, "alpha": {"y": [2, {"b": 1, "a": 0}], "x": "é"}})),
+            payload_contract: None,
+            clean_sha256: None,
+            source_uri: None,
+            source_rev: None,
+            app_version: None,
+            recipe_sha256: None,
+            raw_input_sha256s: None,
+            attached_files: None,
         }
     }
 
@@ -347,6 +518,8 @@ mod tests {
         assert!(parse_handoff_id(&created.handoff_id).is_ok());
         assert_eq!(created.file_name, "pUC19.svg");
         assert_eq!(created.size_bytes, 6);
+        assert_eq!(created.protocol.as_deref(), Some(HANDOFF_PROTOCOL_V2));
+        assert_eq!(created.sha256.as_deref(), Some(sha256_hex(b"<svg/>").as_str()));
         let expected_path = v
             .root()
             .join("Handoff")
@@ -354,6 +527,12 @@ mod tests {
             .join("pUC19.svg");
         assert_eq!(Path::new(&created.file_path), expected_path);
         assert_eq!(fs::read(&expected_path).unwrap(), b"<svg/>");
+        assert!(v
+            .root()
+            .join("Handoff")
+            .join(&created.handoff_id)
+            .join(ENVELOPE_NAME)
+            .is_file());
 
         let listed = list(&v, Some("figsmith")).unwrap();
         assert_eq!(listed, vec![created.clone()]);
@@ -379,6 +558,53 @@ mod tests {
     }
 
     #[test]
+    fn handoff_v2_provenance_and_artifact_ref_mode() {
+        let (_d, v) = vault();
+        let ref_json = serde_json::to_vec(&json!({
+            "schema": "osi.artifact-ref/1",
+            "vaultPath": "Imaging/stack_01.ome.tif",
+            "sizeBytes": 1_200_000_000u64
+        }))
+        .unwrap();
+        let mut inp = input("figsmith", "panel-ref.json", &ref_json);
+        inp.from_studio = "cytocount".into();
+        inp.mime_type = ARTIFACT_REF_MIME.into();
+        inp.payload_contract = Some("osi.panel.png/1".into());
+        inp.source_uri = Some("vault://CellCounts/slide01.heic".into());
+        inp.source_rev = Some("rev_001".into());
+        inp.app_version = Some("2.6.0".into());
+        inp.recipe_sha256 = Some("a".repeat(64));
+        inp.raw_input_sha256s = Some(vec!["b".repeat(64)]);
+        inp.attached_files = Some(vec![HandoffAttachedFile {
+            path: "CellCounts/slide01.heic".into(),
+            name: "slide01.heic".into(),
+            mime_type: "image/heic".into(),
+            sha256: "c".repeat(64),
+            size_bytes: 1234,
+        }]);
+
+        let created = create(&v, inp).unwrap();
+        assert_eq!(created.payload_contract.as_deref(), Some("osi.panel.png/1"));
+        assert_eq!(created.app_version.as_deref(), Some("2.6.0"));
+        assert_eq!(created.attached_files.as_ref().unwrap().len(), 1);
+
+        // Reject invalid payload contracts and tampered payload bytes.
+        let mut bad_contract = input("figsmith", "a.svg", b"<svg/>");
+        bad_contract.payload_contract = Some("osi.evil/99".into());
+        assert!(create(&v, bad_contract).is_err());
+
+        let payload_path = v
+            .root()
+            .join("Handoff")
+            .join(&created.handoff_id)
+            .join(&created.file_name);
+        let mut corrupted = ref_json.clone();
+        corrupted[0] = b' ';
+        fs::write(&payload_path, &corrupted).unwrap();
+        assert!(consume(&v, &created.handoff_id).is_err());
+    }
+
+    #[test]
     fn manifest_is_canonical_json_without_absolute_paths() {
         let (_d, v) = vault();
         let created = create(&v, input("figsmith", "pUC19.svg", b"<svg/>")).unwrap();
@@ -386,7 +612,7 @@ mod tests {
             v.root()
                 .join("Handoff")
                 .join(&created.handoff_id)
-                .join(MANIFEST_NAME),
+                .join(ENVELOPE_NAME),
         )
         .unwrap();
         let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -402,7 +628,32 @@ mod tests {
         assert!(raw.contains(
             "\"metadata\":{\"alpha\":{\"x\":\"é\",\"y\":[2,{\"a\":0,\"b\":1}]},\"zeta\":1}"
         ));
-        assert!(raw.contains("\"schemaVersion\":1"));
+        assert!(raw.contains("\"protocol\":\"osi-handoff-v2\""));
+        assert!(raw.contains("\"schemaVersion\":2"));
+    }
+
+    #[test]
+    fn reads_legacy_v1_handoff_json_without_envelope() {
+        let (_d, v) = vault();
+        let id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let dir = v.root().join("Handoff").join(&id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("legacy.csv"), b"a,b\n1,2\n").unwrap();
+        let v1_json = json!({
+            "schemaVersion": 1,
+            "handoffId": id,
+            "fromStudio": "flowcyto",
+            "toStudio": "sigcurve",
+            "mimeType": "text/csv",
+            "label": "legacy",
+            "fileName": "legacy.csv",
+            "sizeBytes": 8,
+            "createdAtIso": "2026-01-01T00:00:00Z"
+        });
+        fs::write(dir.join(MANIFEST_NAME), serde_json::to_vec(&v1_json).unwrap()).unwrap();
+        let (payload, bytes) = consume(&v, &id).unwrap();
+        assert_eq!(bytes, b"a,b\n1,2\n");
+        assert_eq!(payload.from_studio, "flowcyto");
     }
 
     #[test]
@@ -413,6 +664,7 @@ mod tests {
             "text/csv; charset=utf-8",
             "image/svg+xml",
             "application/vnd.pstash.construct+json",
+            ARTIFACT_REF_MIME,
         ] {
             assert!(validate_mime_type(ok).is_ok(), "{ok}");
         }
@@ -499,6 +751,10 @@ mod tests {
         let clash = create(&v, input("figsmith", "handoff.json", b"{}")).unwrap();
         assert_eq!(clash.file_name, "payload-handoff.json");
         assert_eq!(consume(&v, &clash.handoff_id).unwrap().1, b"{}");
+
+        let clash2 = create(&v, input("figsmith", "envelope.json", b"{}")).unwrap();
+        assert_eq!(clash2.file_name, "payload-envelope.json");
+        assert_eq!(consume(&v, &clash2.handoff_id).unwrap().1, b"{}");
     }
 
     #[test]
@@ -510,7 +766,7 @@ mod tests {
         for (p, ts) in [(&a, "2026-01-01T00:00:00Z"), (&b, "2026-02-01T00:00:00Z")] {
             let dir = v.root().join("Handoff").join(&p.handoff_id);
             let mut rec: HandoffRecord =
-                serde_json::from_slice(&fs::read(dir.join(MANIFEST_NAME)).unwrap()).unwrap();
+                serde_json::from_slice(&fs::read(dir.join(ENVELOPE_NAME)).unwrap()).unwrap();
             rec.created_at_iso = ts.into();
             write_manifest(&dir, &rec).unwrap();
         }
@@ -531,7 +787,7 @@ mod tests {
         let created = create(&v, input("figsmith", "a.svg", b"a")).unwrap();
         let dir = v.root().join("Handoff").join(&created.handoff_id);
         let mut rec: HandoffRecord =
-            serde_json::from_slice(&fs::read(dir.join(MANIFEST_NAME)).unwrap()).unwrap();
+            serde_json::from_slice(&fs::read(dir.join(ENVELOPE_NAME)).unwrap()).unwrap();
         rec.file_name = "../../Plasmids/x.gb".into();
         write_manifest(&dir, &rec).unwrap();
         assert!(consume(&v, &created.handoff_id).is_err());

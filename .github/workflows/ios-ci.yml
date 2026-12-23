@@ -17,6 +17,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  host-and-plugin-tests:
+    name: Host & Platform Plugin Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: OpenScienceInfra-iOS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install host JS deps, typecheck, and run unit tests
+        working-directory: OpenScienceInfra-iOS
+        run: |
+          npm ci
+          npm run typecheck
+          npm run test
+      - name: Run tauri-plugin-osi-platform Rust & IPC tests
+        working-directory: OpenScienceInfra-iOS
+        env:
+          CARGO_BUILD_JOBS: '2'
+        run: cargo test --manifest-path plugins/tauri-plugin-osi-platform/Cargo.toml
+
   rdkit-xcframework:
     name: Build & Cache BondSmith ChemRdkit.xcframework
     runs-on: macos-15
@@ -50,30 +73,57 @@ jobs:
           - studio: pstash
             repo: jameshyojaelee/pStash
             dist: apps/web/dist-ios
+            pm: npm
           - studio: flowcyto
             repo: jameshyojaelee/FlowCyto
             dist: apps/web/dist-ios
+            pm: npm
           - studio: pixelogy
             repo: jameshyojaelee/Pixelogy
             dist: apps/web/dist-ios
+            pm: npm
+          - studio: cytocount
+            repo: jameshyojaelee/CytoCount
+            dist: web
+            pm: static
           - studio: bondsmith
             repo: jameshyojaelee/BondSmith
             dist: apps/desktop/dist-ios
+            pm: pnpm
           - studio: sigcurve
             repo: jameshyojaelee/SigCurve
             dist: apps/web/dist-ios
+            pm: npm
           - studio: figsmith
             repo: jameshyojaelee/FigSmith
             dist: apps/web/dist-ios
+            pm: npm
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ matrix.repo }}
       - uses: actions/setup-node@v4
+        if: matrix.pm != 'static'
         with:
           node-version: '22'
-      - run: npm ci
-      - run: npm run build:ios-module
+      - uses: pnpm/action-setup@v4
+        if: matrix.pm == 'pnpm'
+        with:
+          version: 10
+      - name: Install & build (npm)
+        if: matrix.pm == 'npm'
+        run: |
+          npm ci
+          npm run build:ios-module
+      - name: Install & build (pnpm)
+        if: matrix.pm == 'pnpm'
+        run: |
+          if [ -f pnpm-lock.yaml ]; then
+            pnpm install --frozen-lockfile
+          else
+            pnpm install --no-frozen-lockfile
+          fi
+          pnpm run build:ios-module
       - uses: actions/upload-artifact@v4
         with:
           name: studio-dist-${{ matrix.studio }}
@@ -82,7 +132,7 @@ jobs:
   ios-simulator-build-and-smoke:
     name: Xcode iOS Simulator Build & Smoke Test
     runs-on: macos-15
-    needs: [rdkit-xcframework, build-studio-modules]
+    needs: [host-and-plugin-tests, rdkit-xcframework, build-studio-modules]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,9 +153,11 @@ jobs:
           path: downloaded-studios
       - name: Stage studio bundles into sibling dist-ios paths
         run: |
+          mkdir -p smart-cell-counter
           mv downloaded-studios/studio-dist-pstash pStash/apps/web/dist-ios
           mv downloaded-studios/studio-dist-flowcyto FlowCyto/apps/web/dist-ios
           mv downloaded-studios/studio-dist-pixelogy Pixelogy/apps/web/dist-ios
+          mv downloaded-studios/studio-dist-cytocount smart-cell-counter/web
           mv downloaded-studios/studio-dist-bondsmith BondSmith/apps/desktop/dist-ios
           mv downloaded-studios/studio-dist-sigcurve SigCurve/apps/web/dist-ios
           mv downloaded-studios/studio-dist-figsmith FigSmith/apps/web/dist-ios
@@ -115,15 +167,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Install host deps, sync studios, build Hub
+      - name: Install host deps, sync all 7 studios, build & test Hub
         working-directory: OpenScienceInfra-iOS
         run: |
           npm ci
           npm run sync:studios:strict
+          npm run typecheck
+          npm run test
           npm run build:hub
-      - name: Rust cross-check all 6 studio plugins + unified host
+      - name: Rust tests & cross-check all studio plugins + unified host
         working-directory: OpenScienceInfra-iOS
+        env:
+          CARGO_BUILD_JOBS: '2'
         run: |
+          cargo test --manifest-path plugins/tauri-plugin-osi-platform/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml --features all-studios
           cargo check --manifest-path src-tauri/Cargo.toml --features all-studios --target aarch64-apple-ios-sim
           cargo check --manifest-path src-tauri/Cargo.toml --features all-studios --target aarch64-apple-ios
       - name: Initialize & build Tauri iOS Simulator app

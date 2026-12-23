@@ -32,6 +32,7 @@ export interface HubPlatform {
   pickFolder(): Promise<PickedFile | null>;
   listHandoffs(): Promise<HandoffPayload[]>;
   vaultList(): Promise<PickedFile[]>;
+  vaultWriteBytes?(studioSlug: string, relativeName: string, bytesBase64: string): Promise<PickedFile>;
   haptic(style?: HapticStyle): void;
   onHandoffReceived(handler: () => void): () => void;
   onOpenFile(handler: (event: OpenFileEvent) => void): () => void;
@@ -68,6 +69,8 @@ export function createNativePlatform(): HubPlatform {
     pickFolder: () => osiPlatform.pickFolder('hub-import'),
     listHandoffs: () => osiPlatform.listHandoffs(),
     vaultList: () => osiPlatform.vaultList(),
+    vaultWriteBytes: (studioSlug, relativeName, bytesBase64) =>
+      osiPlatform.vaultWriteBytes(studioSlug, relativeName, bytesBase64),
     haptic: (style = 'selection') => {
       void osiPlatform.triggerHaptic(style);
     },
@@ -154,6 +157,8 @@ export function createPreviewPlatform(): HubPlatform {
     },
     listHandoffs: async () => MOCK_HANDOFFS.map((h) => ({ ...h })),
     vaultList: async () => MOCK_VAULT_FILES.map((f) => ({ ...f })),
+    vaultWriteBytes: async (studioSlug, relativeName, bytesBase64) =>
+      toPreviewFile(`${studioSlug}/${relativeName}`, bytesBase64.length),
     haptic: () => {},
     onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
     onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),

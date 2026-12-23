@@ -22,6 +22,8 @@ pub enum Error {
     NotFound(String),
     #[error("invalid argument: {0}")]
     InvalidArgument(String),
+    #[error("permission denied: {0}")]
+    PermissionDenied(String),
     #[error("payload too large: {0}")]
     TooLarge(String),
     #[error("video export: {0}")]

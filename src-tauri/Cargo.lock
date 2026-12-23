@@ -331,6 +331,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bondsmith-memfs"
+version = "0.4.0"
+
+[[package]]
 name = "borsh"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -595,6 +599,7 @@ dependencies = [
 name = "chem-model"
 version = "0.4.0"
 dependencies = [
+ "bondsmith-memfs",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1432,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-bio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kurbo",
  "serde",
@@ -1441,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "crc32fast",
  "figsmith-bio",
@@ -1458,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-export"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "figsmith-pdf",
  "fontdb",
@@ -1474,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-pdf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fontdb",
  "krilla",
@@ -1487,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-svg"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "csscolorparser",
  "resvg",
@@ -5301,6 +5306,7 @@ dependencies = [
 name = "spectra-io"
 version = "0.4.0"
 dependencies = [
+ "bondsmith-memfs",
  "num-complex",
  "serde",
  "sha2 0.10.9",
@@ -5727,7 +5733,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-figsmith"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "figsmith-core",
@@ -5760,6 +5766,7 @@ dependencies = [
  "plist",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",

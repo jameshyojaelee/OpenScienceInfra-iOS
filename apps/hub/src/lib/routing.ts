@@ -8,6 +8,7 @@ import { findStudio } from './studios';
  */
 export const LAUNCH_PARAM_HANDOFF = 'handoff';
 export const LAUNCH_PARAM_FILE = 'file';
+export const LAUNCH_PARAM_RUN = 'run';
 
 /** Basename of a path or URL, without trailing slashes (folders) or query strings. */
 export function baseName(pathOrName: string): string {
@@ -48,7 +49,12 @@ const CANONICAL_SHARED_EXTENSION_OWNER: Readonly<Record<string, string>> = {
   csv: 'sigcurve',
   tsv: 'sigcurve',
   xlsx: 'sigcurve',
+  xls: 'sigcurve',
   png: 'pixelogy',
+  jpg: 'pixelogy',
+  jpeg: 'pixelogy',
+  heic: 'pixelogy',
+  heif: 'pixelogy',
   tif: 'pixelogy',
   tiff: 'pixelogy',
   svg: 'figsmith',
@@ -95,17 +101,72 @@ export function routeFileToStudio(
 export interface LaunchOptions {
   filePath?: string | null;
   handoffId?: string | null;
+  runId?: string | null;
+}
+
+export interface OsiBatchRefFile {
+  path: string;
+  name: string;
+  extension: string;
+  sizeBytes: number;
+  sha256?: string;
+}
+
+export interface OsiBatchRefsManifest {
+  schema: 'osi.refs/1';
+  runId: string;
+  studioSlug: string;
+  createdAtIso: string;
+  files: OsiBatchRefFile[];
+}
+
+/** Generate a dot-free run identifier safe for OSI Vault run folders. */
+export function createBatchRunId(): string {
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `run_${stamp}_${rand}`;
+}
+
+export function batchManifestRelativeName(runId: string): string {
+  const safe = runId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safe) throw new Error(`Invalid runId: ${runId}`);
+  return `Runs/${safe}/osi-refs.json`;
+}
+
+export function buildBatchRefsManifest(
+  runId: string,
+  studioSlug: string,
+  files: readonly OsiBatchRefFile[],
+): OsiBatchRefsManifest {
+  return {
+    schema: 'osi.refs/1',
+    runId,
+    studioSlug,
+    createdAtIso: new Date().toISOString(),
+    files: files.map((f) => ({
+      path: f.path,
+      name: f.name,
+      extension: f.extension,
+      sizeBytes: f.sizeBytes,
+      ...(f.sha256 ? { sha256: f.sha256 } : {}),
+    })),
+  };
 }
 
 /**
  * Relative WKWebView URL for a studio, e.g.
- * `./studios/flowcyto/index.html?handoff=h_1&file=%2FVault%2Fa.fcs`.
+ * `./studios/flowcyto/index.html?handoff=h_1&file=%2FVault%2Fa.fcs` or
+ * `./studios/flowcyto/index.html?run=run_20261223_a1b2c3d4`.
  */
 export function buildStudioLaunchUrl(studio: Pick<StudioEntry, 'slug' | 'entry'>, options: LaunchOptions = {}): string {
   const entry = studio.entry?.trim() || `./studios/${encodeURIComponent(studio.slug)}/index.html`;
   const params = new URLSearchParams();
   if (options.handoffId) params.set(LAUNCH_PARAM_HANDOFF, options.handoffId);
   if (options.filePath) params.set(LAUNCH_PARAM_FILE, options.filePath);
+  if (options.runId) params.set(LAUNCH_PARAM_RUN, options.runId);
   const query = params.toString();
   if (!query) return entry;
   return `${entry}${entry.includes('?') ? '&' : '?'}${query}`;

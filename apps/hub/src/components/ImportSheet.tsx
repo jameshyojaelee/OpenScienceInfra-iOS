@@ -14,6 +14,7 @@ interface ImportSheetProps {
   items: readonly ImportItem[];
   studios: readonly StudioEntry[];
   onOpen: (item: ImportItem, studio: StudioEntry) => void;
+  onOpenBatch?: (items: readonly ImportItem[], studio: StudioEntry) => void;
   onClose: () => void;
 }
 
@@ -21,7 +22,7 @@ interface ImportSheetProps {
  * Bottom sheet (iPhone) / centred card (iPad) shown after importing several files,
  * a folder, or a file type no studio claims.
  */
-export function ImportSheet({ items, studios, onOpen, onClose }: ImportSheetProps) {
+export function ImportSheet({ items, studios, onOpen, onOpenBatch, onClose }: ImportSheetProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -29,6 +30,19 @@ export function ImportSheet({ items, studios, onOpen, onClose }: ImportSheetProp
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  // Group multi-file batches by owning studio so users can open all N files as one Run ID.
+  const batchGroups = (() => {
+    if (!onOpenBatch || items.length < 2) return [];
+    const bySlug = new Map<string, { studio: StudioEntry; items: ImportItem[] }>();
+    for (const item of items) {
+      if (!item.studio) continue;
+      const existing = bySlug.get(item.studio.slug);
+      if (existing) existing.items.push(item);
+      else bySlug.set(item.studio.slug, { studio: item.studio, items: [item] });
+    }
+    return [...bySlug.values()].filter((g) => g.items.length >= 2);
+  })();
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center" role="presentation">
@@ -59,6 +73,26 @@ export function ImportSheet({ items, studios, onOpen, onClose }: ImportSheetProp
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>
+
+        {batchGroups.length > 0 && onOpenBatch && (
+          <div className="mt-2.5 flex flex-col gap-2">
+            {batchGroups.map((group) => (
+              <button
+                key={group.studio.slug}
+                type="button"
+                data-testid="open-batch-btn"
+                onClick={() => onOpenBatch(group.items, group.studio)}
+                className="press-scale flex min-h-11 w-full items-center justify-between rounded-xl px-3.5 text-[13.5px] font-semibold text-obsidian"
+                style={{ background: group.studio.accentHex }}
+              >
+                <span>
+                  Open all {group.items.length} files as batch in {group.studio.name}
+                </span>
+                <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        )}
 
         <ul className="mt-2 flex flex-col gap-2.5">
           {items.map((item) => (

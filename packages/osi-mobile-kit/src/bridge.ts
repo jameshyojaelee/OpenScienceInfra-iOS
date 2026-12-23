@@ -13,17 +13,18 @@ export interface SafeAreaInsets {
 export interface OsiHostContext {
   readonly schemaVersion: 1;
   readonly hostVersion: string;
-  readonly platform: 'ios' | 'ipados';
+  readonly platform: 'ios' | 'ipados' | 'macos' | 'windows' | 'linux';
   readonly studioSlug: string;
   readonly vaultRoot: string;
   readonly safeAreaInsets: SafeAreaInsets;
   readonly applePencilConnected: boolean;
   readonly pendingOpenFile?: string | null;
   readonly pendingHandoffId?: string | null;
+  readonly pendingRunId?: string | null;
   readonly returnToHub: () => void;
   readonly openStudio: (
     slug: string,
-    options?: { handoffId?: string; filePath?: string },
+    options?: { handoffId?: string; filePath?: string; runId?: string },
   ) => Promise<void>;
 }
 
@@ -42,6 +43,7 @@ export interface PickedFile {
   name: string;
   extension: string;
   sizeBytes: number;
+  sha256?: string;
 }
 
 export interface MultiUtiClipboardPayload {
@@ -90,6 +92,23 @@ export interface VideoExportStartRequest {
   totalFrames?: number;
 }
 
+export interface HandoffAttachedFile {
+  path: string;
+  name: string;
+  mimeType: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export type OsiHandoffPayloadContract =
+  | 'osi.panel.svg/1'
+  | 'osi.panel.svg-raster/1'
+  | 'osi.panel.png/1'
+  | 'osi.table/1'
+  | 'osi.plate/1'
+  | 'osi.roi/1'
+  | 'osi.design/1';
+
 export interface HandoffPayload {
   handoffId: string;
   fromStudio: string;
@@ -100,6 +119,18 @@ export interface HandoffPayload {
   filePath: string;
   createdAtIso: string;
   metadata?: Record<string, unknown>;
+  sizeBytes?: number;
+  consumedAtIso?: string;
+  protocol?: 'osi-handoff-v2';
+  payloadContract?: OsiHandoffPayloadContract;
+  sha256?: string;
+  cleanSha256?: string;
+  sourceUri?: string;
+  sourceRev?: string;
+  appVersion?: string;
+  recipeSha256?: string;
+  rawInputSha256s?: string[];
+  attachedFiles?: HandoffAttachedFile[];
 }
 
 export type HapticStyle = 'light' | 'medium' | 'heavy' | 'selection' | 'success' | 'warning';
@@ -218,6 +249,14 @@ export const osiPlatform = {
     fileName: string;
     bytesBase64: string;
     metadata?: Record<string, unknown>;
+    payloadContract?: OsiHandoffPayloadContract;
+    cleanSha256?: string;
+    sourceUri?: string;
+    sourceRev?: string;
+    appVersion?: string;
+    recipeSha256?: string;
+    rawInputSha256s?: string[];
+    attachedFiles?: HandoffAttachedFile[];
   }) => invokeOsiPlatform<HandoffPayload>('create_handoff', { input }),
   consumeHandoff: (handoffId: string) =>
     invokeOsiPlatform<{ payload: HandoffPayload; bytesBase64: string }>('consume_handoff', {

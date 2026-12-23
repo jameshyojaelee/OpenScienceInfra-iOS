@@ -11,6 +11,7 @@ export const VAULT_FOLDERS: ReadonlyArray<{ folder: string; owner: string }> = [
   { folder: 'Plasmids', owner: 'pstash' },
   { folder: 'Cytometry', owner: 'flowcyto' },
   { folder: 'Imaging', owner: 'pixelogy' },
+  { folder: 'CellCounts', owner: 'cytocount' },
   { folder: 'Chemistry', owner: 'bondsmith' },
   { folder: 'Stats', owner: 'sigcurve' },
   { folder: 'Figures', owner: 'figsmith' },

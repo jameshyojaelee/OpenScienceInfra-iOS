@@ -2,15 +2,20 @@
 /**
  * sync-studios.mjs
  *
- * Reads `studios.lock.json`, copies each studio's built `dist-ios/` bundle into
- * `apps/hub/public/studios/<slug>/`, merges every `studio.manifest.json` into
- * `apps/hub/src/generated/studios.json`, and generates `src-tauri/gen/osi-document-types.json`
- * (used to populate iOS Info.plist CFBundleDocumentTypes & UTImportedTypeDeclarations).
+ * Reads `studios.lock.json`, validates every studio slug and manifest schema, safely copies
+ * each studio's built `dist-ios/` (or `staticWeb`) bundle into `apps/hub/public/studios/<slug>/`,
+ * merges every manifest into `apps/hub/src/generated/studios.json`, computes deterministic
+ * bundle SHA-256 digests, and generates BOTH:
+ *   - `src-tauri/generated/osi-document-types.json`
+ *   - `src-tauri/src/generated_routing.rs`
+ * so Web, PWA, and Native Rust extension/scheme/folder routing stay 100% 1:1 with zero drift.
  *
- * Adding App #7+ requires ONLY adding an entry to `studios.lock.json` and running this script.
+ * Adding App #8+ requires ONLY adding an entry to `studios.lock.json` and running this script.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -19,6 +24,12 @@ const HUB_STUDIOS_DIR = path.join(ROOT, 'apps', 'hub', 'public', 'studios');
 const GENERATED_JSON = path.join(ROOT, 'apps', 'hub', 'src', 'generated', 'studios.json');
 const CHUNK_MANIFEST_JSON = path.join(ROOT, 'apps', 'hub', 'public', 'chunk-manifest.json');
 const DOC_TYPES_JSON = path.join(ROOT, 'src-tauri', 'generated', 'osi-document-types.json');
+const RUST_ROUTING_RS = path.join(ROOT, 'src-tauri', 'src', 'generated_routing.rs');
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
+const VALID_DISCIPLINES = new Set(['biology', 'chemistry', 'analysis']);
+
 const PWA_HEAD_TAGS = [
   '<meta name="mobile-web-app-capable" content="yes" />',
   '<meta name="apple-mobile-web-app-capable" content="yes" />',
@@ -28,22 +39,50 @@ const PWA_HEAD_TAGS = [
   '<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />',
   '<script src="/osi-pwa-shim.js"></script>',
 ].join('\n    ');
+
 const MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024; // Keep every file < 20 MiB (Cloudflare Pages 25 MiB cap)
 const CHUNK_SIZE_BYTES = 18 * 1024 * 1024;
+const STATIC_STUDIO_SKIP_ROOT_FILES = new Set(['sw.js', 'manifest.json', 'manifest.webmanifest']);
 
-const strict = process.argv.includes('--strict');
-const lock = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
+/**
+ * Canonical shared-extension owners (mirrors `apps/hub/src/lib/routing.ts`).
+ * Prevents `.csv`/`.tsv`/`.xlsx` or `.png`/`.tif`/`.heic` from drifting across Web, PWA, and Rust.
+ */
+export const CANONICAL_SHARED_EXTENSION_OWNER = {
+  csv: 'sigcurve',
+  tsv: 'sigcurve',
+  xlsx: 'sigcurve',
+  xls: 'sigcurve',
+  png: 'pixelogy',
+  jpg: 'pixelogy',
+  jpeg: 'pixelogy',
+  heic: 'pixelogy',
+  heif: 'pixelogy',
+  tif: 'pixelogy',
+  tiff: 'pixelogy',
+  svg: 'figsmith',
+};
 
-fs.mkdirSync(HUB_STUDIOS_DIR, { recursive: true });
-fs.mkdirSync(path.dirname(GENERATED_JSON), { recursive: true });
-fs.mkdirSync(path.dirname(DOC_TYPES_JSON), { recursive: true });
+const CANONICAL_VAULT_FOLDERS = {
+  pstash: 'Plasmids',
+  flowcyto: 'Cytometry',
+  pixelogy: 'Imaging',
+  cytocount: 'CellCounts',
+  bondsmith: 'Chemistry',
+  sigcurve: 'Stats',
+  figsmith: 'Figures',
+};
 
 const FALLBACK_META = {
   pstash: {
     tagline: 'Molecular cloning, plasmid maps & sequencing checks',
     replaces: 'SnapGene & Benchling',
     accentHex: '#a78bfa',
-    supportedExtensions: ['pstash', 'dna', 'rna', 'prot', 'gb', 'gbk', 'ape', 'fa', 'fasta', 'fastq', 'ab1', 'scf', 'ztr', 'gff3', 'xdna'],
+    supportedExtensions: [
+      'pstash', 'dna', 'rna', 'prot', 'ftrs', 'gb', 'gbk', 'genbank', 'ape',
+      'fa', 'fasta', 'fna', 'faa', 'fastq', 'fq', 'ab1', 'abi', 'scf', 'ztr',
+      'gff', 'gff3', 'xdna', 'embl', 'sbol',
+    ],
     handoffIn: ['application/vnd.pstash.construct+json'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/csv'],
     supportsApplePencil: true,
@@ -54,7 +93,7 @@ const FALLBACK_META = {
     tagline: 'Conventional flow, 64-detector spectral & CyTOF cytometry',
     replaces: 'FlowJo, Cytobank & OMIQ',
     accentHex: '#38bdf8',
-    supportedExtensions: ['fcs', 'wsp', 'flowcyto', 'xml'],
+    supportedExtensions: ['fcs', 'lmd', 'wsp', 'flowcyto', 'xml'],
     handoffIn: ['text/csv'],
     handoffOut: ['application/x-prism-pzfx', 'image/svg+xml', 'application/pdf'],
     supportsApplePencil: true,
@@ -65,8 +104,11 @@ const FALLBACK_META = {
     tagline: 'Bio-imaging, 3D confocal, blots, gels & histology (RUO)',
     replaces: 'Image Lab, Imaris & HALO',
     accentHex: '#fbbf24',
-    supportedExtensions: ['tif', 'tiff', 'ome', 'czi', 'nd2', 'lif', 'svs', 'dcm', 'nii', 'png', 'jpg', 'jpeg', 'dng'],
-    handoffIn: ['image/tiff', 'image/png'],
+    supportedExtensions: [
+      'tif', 'tiff', 'ome', 'czi', 'nd2', 'lif', 'svs', 'qptiff', 'dcm', 'nii',
+      'png', 'jpg', 'jpeg', 'dng', 'heic', 'heif',
+    ],
+    handoffIn: ['image/tiff', 'image/png', 'image/heic'],
     handoffOut: ['text/csv', 'image/png', 'image/tiff', 'application/pdf'],
     supportsApplePencil: true,
     requiresCamera: true,
@@ -76,8 +118,8 @@ const FALLBACK_META = {
     tagline: 'On-device brightfield and fluorescence cell counting.',
     replaces: 'Countess 3 FL / manual hemocytometer clickers',
     accentHex: '#34d399',
-    supportedExtensions: ['tif', 'tiff', 'png', 'jpg', 'jpeg'],
-    handoffIn: ['image/tiff', 'image/png', 'image/jpeg'],
+    supportedExtensions: ['tif', 'tiff', 'png', 'jpg', 'jpeg', 'heic', 'heif'],
+    handoffIn: ['image/tiff', 'image/png', 'image/jpeg', 'image/heic'],
     handoffOut: ['text/csv', 'image/png', 'application/pdf'],
     supportsApplePencil: false,
     requiresCamera: true,
@@ -87,7 +129,7 @@ const FALLBACK_META = {
     tagline: 'Publication chemical CAD & 120fps Bruker 1D NMR',
     replaces: 'ChemDraw & MestReNova',
     accentHex: '#fb7185',
-    supportedExtensions: ['chem', 'chemz', 'mol', 'sdf', 'cdxml', 'jdx', 'dx', 'fid'],
+    supportedExtensions: ['chem', 'chemz', 'mol', 'sdf', 'cdxml', 'cdx', 'jdx', 'dx', 'fid'],
     handoffIn: ['chemical/x-mdl-molfile', 'chemical/x-daylight-smiles'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/csv'],
     supportsApplePencil: true,
@@ -98,7 +140,7 @@ const FALLBACK_META = {
     tagline: 'Biostatistics, 43 curve models & publication graphing',
     replaces: 'GraphPad Prism & OriginPro',
     accentHex: '#60a5fa',
-    supportedExtensions: ['sigcurve', 'pzfx', 'prism', 'csv', 'tsv', 'xlsx'],
+    supportedExtensions: ['sigcurve', 'pzfx', 'prism', 'csv', 'tsv', 'xlsx', 'xls'],
     handoffIn: ['application/x-prism-pzfx', 'text/csv', 'application/vnd.sigcurve.table+json'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/x-python', 'text/x-r'],
     supportsApplePencil: true,
@@ -118,7 +160,131 @@ const FALLBACK_META = {
   },
 };
 
-const STATIC_STUDIO_SKIP_ROOT_FILES = new Set(['sw.js', 'manifest.json', 'manifest.webmanifest']);
+/** Strictly validate a studio slug before using it in any filesystem path. */
+export function validateStudioSlug(slug) {
+  if (typeof slug !== 'string' || !SLUG_RE.test(slug)) {
+    throw new Error(
+      `Invalid studio slug ${JSON.stringify(slug)}: must match ${SLUG_RE.source}`,
+    );
+  }
+  return slug;
+}
+
+/**
+ * Resolve `path.join(baseDir, slug)` and guarantee the target sits strictly inside `baseDir`
+ * before any destructive `fs.rmSync` or file write can run.
+ */
+export function assertSafeTargetDir(baseDir, slug) {
+  validateStudioSlug(slug);
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, slug);
+  const prefix = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
+  if (!resolvedTarget.startsWith(prefix) || resolvedTarget === resolvedBase) {
+    throw new Error(
+      `Refusing to touch target path outside studios root: ${resolvedTarget} (root: ${resolvedBase})`,
+    );
+  }
+  return resolvedTarget;
+}
+
+/** Validate a studio manifest object against the v1/v2 contract schema. */
+export function validateStudioManifest(manifest, expectedSlug, sourceLabel = 'manifest') {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error(`Invalid ${sourceLabel} for ${expectedSlug}: expected JSON object`);
+  }
+  if (manifest.schemaVersion !== 1 && manifest.schemaVersion !== 'osi-app.v2') {
+    throw new Error(
+      `Invalid schemaVersion in ${sourceLabel} for ${expectedSlug}: ${JSON.stringify(manifest.schemaVersion)}`,
+    );
+  }
+  validateStudioSlug(manifest.slug);
+  if (manifest.slug !== expectedSlug) {
+    throw new Error(
+      `Manifest slug mismatch in ${sourceLabel}: expected ${expectedSlug}, got ${manifest.slug}`,
+    );
+  }
+  if (typeof manifest.name !== 'string' || manifest.name.trim().length === 0) {
+    throw new Error(`Missing studio name in ${sourceLabel} for ${expectedSlug}`);
+  }
+  if (typeof manifest.version !== 'string' || manifest.version.trim().length === 0) {
+    throw new Error(`Missing studio version in ${sourceLabel} for ${expectedSlug}`);
+  }
+  if (!VALID_DISCIPLINES.has(manifest.discipline)) {
+    throw new Error(
+      `Invalid discipline ${JSON.stringify(manifest.discipline)} in ${sourceLabel} for ${expectedSlug}`,
+    );
+  }
+  if (manifest.accentHex && !HEX_COLOR_RE.test(manifest.accentHex)) {
+    throw new Error(
+      `Invalid accentHex ${JSON.stringify(manifest.accentHex)} in ${sourceLabel} for ${expectedSlug}`,
+    );
+  }
+  if (
+    manifest.supportedExtensions !== undefined &&
+    (!Array.isArray(manifest.supportedExtensions) ||
+      !manifest.supportedExtensions.every((e) => typeof e === 'string'))
+  ) {
+    throw new Error(
+      `Invalid supportedExtensions in ${sourceLabel} for ${expectedSlug}: expected string[]`,
+    );
+  }
+  return manifest;
+}
+
+/**
+ * Build canonical `extension -> studioSlug` routing matching `apps/hub/src/lib/routing.ts`.
+ * Canonical shared-extension owners win first; remaining extensions use registry order.
+ */
+export function buildCanonicalExtensionRouting(studios) {
+  const routing = {};
+  const available = new Map(studios.map((s) => [s.slug, s]));
+  for (const [ext, owner] of Object.entries(CANONICAL_SHARED_EXTENSION_OWNER)) {
+    const studio = available.get(owner);
+    if (
+      studio &&
+      studio.supportedExtensions.some((e) => String(e).toLowerCase().replace(/^\./, '') === ext)
+    ) {
+      routing[ext] = owner;
+    }
+  }
+  for (const studio of studios) {
+    for (const ext of studio.supportedExtensions) {
+      const clean = String(ext).toLowerCase().replace(/^\./, '');
+      if (clean && !routing[clean]) {
+        routing[clean] = studio.slug;
+      }
+    }
+  }
+  return routing;
+}
+
+/** Compute deterministic SHA-256 over all files in `dir` (sorted relative POSIX paths + bytes). */
+export function computeDirectorySha256(dir) {
+  const files = [];
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const fullPath = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile()) {
+        files.push(path.relative(dir, fullPath).split(path.sep).join('/'));
+      }
+    }
+  };
+  walk(dir);
+  files.sort();
+  const hash = crypto.createHash('sha256');
+  for (const rel of files) {
+    const raw = fs.readFileSync(path.join(dir, rel));
+    hash.update(rel);
+    hash.update('\0');
+    hash.update(String(raw.length));
+    hash.update('\0');
+    hash.update(raw);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
 
 function copyDirRecursive(src, dest, skipRootFiles = null) {
   fs.rmSync(dest, { recursive: true, force: true });
@@ -143,7 +309,10 @@ function injectPwaShimIntoEntry(studioDir, entryFile, stripStandalonePwaTags = f
     html = html
       .replace(/^\s*<link[^>]+rel=["']manifest["'][^>]*>\r?\n?/gim, '')
       .replace(/^\s*<link[^>]+rel=["']apple-touch-icon["'][^>]*>\r?\n?/gim, '')
-      .replace(/^\s*<meta[^>]+name=["'](?:mobile-web-app-capable|apple-mobile-web-app-capable|apple-mobile-web-app-status-bar-style|apple-mobile-web-app-title)["'][^>]*>\r?\n?/gim, '');
+      .replace(
+        /^\s*<meta[^>]+name=["'](?:mobile-web-app-capable|apple-mobile-web-app-capable|apple-mobile-web-app-status-bar-style|apple-mobile-web-app-title)["'][^>]*>\r?\n?/gim,
+        '',
+      );
   }
   if (html.includes('/osi-pwa-shim.js')) {
     fs.writeFileSync(htmlPath, html);
@@ -192,143 +361,278 @@ function splitOversizedAssets(studioDir, slug, chunkManifest) {
   walk(studioDir);
 }
 
-const resolvedStudios = [];
-const extToStudio = {};
-const chunkManifest = {};
-let missingCount = 0;
-
-for (const studio of lock.studios) {
-  const distDir = path.resolve(ROOT, studio.distIosPath);
-  const manifestPath = path.join(distDir, 'studio.manifest.json');
-  const targetDir = path.join(HUB_STUDIOS_DIR, studio.slug);
-  const fallback = FALLBACK_META[studio.slug] ?? {
-    tagline: `${studio.name} Studio`,
-    replaces: '',
-    accentHex: '#60a5fa',
-    supportedExtensions: [],
-    handoffIn: [],
-    handoffOut: [],
-    supportsApplePencil: true,
-    requiresCamera: false,
-    requiresVideoExport: false,
-  };
-
-  let bundled = false;
-  let manifest = null;
-
-  if (fs.existsSync(distDir) && fs.existsSync(manifestPath)) {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    if (manifest.schemaVersion !== 1 || manifest.slug !== studio.slug) {
-      throw new Error(`Invalid studio.manifest.json for ${studio.slug}: ${manifestPath}`);
-    }
-    copyDirRecursive(distDir, targetDir);
-    injectPwaShimIntoEntry(targetDir, manifest.entry || 'index.html');
-    splitOversizedAssets(targetDir, studio.slug, chunkManifest);
-    bundled = true;
-    console.log(`[sync-studios] Synced ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)}`);
-  } else if (studio.staticWeb && fs.existsSync(distDir) && fs.existsSync(path.join(distDir, studio.entry || 'index.html'))) {
-    manifest = {
-      schemaVersion: 1,
-      slug: studio.slug,
-      name: studio.name,
-      version: studio.version ?? '1.0.0',
-      discipline: studio.discipline,
-      tagline: studio.tagline ?? fallback.tagline,
-      replaces: studio.replaces ?? fallback.replaces,
-      accentHex: studio.accentHex ?? fallback.accentHex,
-      icon: studio.icon ?? (fs.existsSync(path.join(distDir, 'icon.svg')) ? 'icon.svg' : null),
-      entry: studio.entry ?? 'index.html',
-      pluginName: studio.pluginName ?? studio.slug,
-      supportedExtensions: studio.supportedExtensions ?? fallback.supportedExtensions,
-      handoffIn: studio.handoffIn ?? fallback.handoffIn,
-      handoffOut: studio.handoffOut ?? fallback.handoffOut,
-      minRamMb: studio.minRamMb ?? 256,
-      supportsApplePencil: studio.supportsApplePencil ?? fallback.supportsApplePencil,
-      requiresCamera: studio.requiresCamera ?? fallback.requiresCamera,
-      requiresVideoExport: studio.requiresVideoExport ?? fallback.requiresVideoExport,
-      odrPacks: studio.odrPacks ?? [],
-    };
-    copyDirRecursive(distDir, targetDir, STATIC_STUDIO_SKIP_ROOT_FILES);
-    injectPwaShimIntoEntry(targetDir, manifest.entry, true);
-    splitOversizedAssets(targetDir, studio.slug, chunkManifest);
-    bundled = true;
-    console.log(`[sync-studios] Synced static web studio ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)}`);
-  } else {
-    missingCount += 1;
-    const msg = `[sync-studios] Pending module build for ${studio.slug} (expected ${path.relative(ROOT, manifestPath)})`;
-    if (strict) {
-      throw new Error(msg);
-    }
-    console.warn(msg);
+function readGitHead(repoDir) {
+  try {
+    if (!fs.existsSync(path.join(repoDir, '.git'))) return null;
+    return execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return null;
   }
-
-  const merged = {
-    schemaVersion: 1,
-    slug: studio.slug,
-    name: manifest?.name ?? studio.name,
-    version: manifest?.version ?? '0.1.0-dev',
-    discipline: manifest?.discipline ?? studio.discipline,
-    tagline: manifest?.tagline ?? fallback.tagline,
-    replaces: manifest?.replaces ?? fallback.replaces,
-    accentHex: manifest?.accentHex ?? fallback.accentHex,
-    icon: bundled && manifest?.icon ? `./studios/${studio.slug}/${manifest.icon}` : null,
-    entry: `./studios/${studio.slug}/${manifest?.entry ?? 'index.html'}`,
-    pluginName: manifest?.pluginName ?? studio.slug,
-    urlScheme: studio.urlScheme ?? studio.slug,
-    supportedExtensions: manifest?.supportedExtensions ?? fallback.supportedExtensions,
-    handoffIn: manifest?.handoffIn ?? fallback.handoffIn,
-    handoffOut: manifest?.handoffOut ?? fallback.handoffOut,
-    minRamMb: manifest?.minRamMb ?? 256,
-    supportsApplePencil: manifest?.supportsApplePencil ?? fallback.supportsApplePencil,
-    requiresCamera: manifest?.requiresCamera ?? fallback.requiresCamera,
-    requiresVideoExport: manifest?.requiresVideoExport ?? fallback.requiresVideoExport,
-    odrPacks: manifest?.odrPacks ?? studio.odrPacks ?? [],
-    bundled,
-  };
-
-  for (const ext of merged.supportedExtensions) {
-    const clean = String(ext).toLowerCase().replace(/^\./, '');
-    if (clean && !extToStudio[clean]) {
-      extToStudio[clean] = studio.slug;
-    }
-  }
-
-  resolvedStudios.push(merged);
 }
 
-fs.writeFileSync(
-  GENERATED_JSON,
-  JSON.stringify(
-    {
-      generatedAt: new Date().toISOString(),
-      host: lock.host,
-      studios: resolvedStudios,
-    },
-    null,
-    2,
-  ) + '\n',
-);
+function renderRustRoutingModule(extToStudio, studios) {
+  const sortedExts = Object.keys(extToStudio).sort();
+  const extLines = sortedExts.map((ext) => `    (${JSON.stringify(ext)}, ${JSON.stringify(extToStudio[ext])}),`);
+  const schemeLines = studios.map((s) => `    (${JSON.stringify(s.urlScheme)}, ${JSON.stringify(s.slug)}),`);
+  const folderLines = studios.map((s) => {
+    const folder = CANONICAL_VAULT_FOLDERS[s.slug] ?? `Apps/${s.slug}`;
+    return `    (${JSON.stringify(s.slug)}, ${JSON.stringify(folder)}),`;
+  });
 
-fs.writeFileSync(CHUNK_MANIFEST_JSON, JSON.stringify(chunkManifest, null, 2) + '\n');
+  return [
+    '// @generated by scripts/sync-studios.mjs from studios.lock.json. DO NOT EDIT BY HAND.',
+    '',
+    'pub const CANONICAL_EXTENSION_ROUTES: &[(&str, &str)] = &[',
+    ...extLines,
+    '];',
+    '',
+    'pub const CANONICAL_URL_SCHEMES: &[(&str, &str)] = &[',
+    ...schemeLines,
+    '];',
+    '',
+    '#[allow(dead_code)]',
+    'pub const CANONICAL_STUDIO_FOLDERS: &[(&str, &str)] = &[',
+    ...folderLines,
+    '];',
+    '',
+  ].join('\n');
+}
 
-fs.writeFileSync(
-  DOC_TYPES_JSON,
-  JSON.stringify(
-    {
-      bundleId: lock.host.bundleId,
-      urlSchemes: ['openscienceinfra', ...resolvedStudios.map((s) => s.urlScheme)],
-      extensionRouting: extToStudio,
-      documentTypes: resolvedStudios.map((s) => ({
-        studio: s.slug,
-        name: `${s.name} Document`,
-        extensions: s.supportedExtensions,
-      })),
-    },
-    null,
-    2,
-  ) + '\n',
-);
+function mergeUniqueExtensions(baseList, extraList) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of [...(baseList ?? []), ...(extraList ?? [])]) {
+    const clean = String(raw).toLowerCase().replace(/^\./, '').trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
 
-console.log(
-  `[sync-studios] Wrote ${resolvedStudios.length} studios (${resolvedStudios.length - missingCount} bundled, ${missingCount} pending) and ${Object.keys(extToStudio).length} file extension routes.`,
-);
+export function runSync({ strict = false, verifyLock = false, updateLock = false } = {}) {
+  const lock = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
+  fs.mkdirSync(HUB_STUDIOS_DIR, { recursive: true });
+  fs.mkdirSync(path.dirname(GENERATED_JSON), { recursive: true });
+  fs.mkdirSync(path.dirname(DOC_TYPES_JSON), { recursive: true });
+
+  const resolvedStudios = [];
+  const chunkManifest = {};
+  const seenSlugs = new Set();
+  const seenSchemes = new Set();
+  const seenPlugins = new Set();
+  let missingCount = 0;
+  let lockChanged = false;
+
+  for (const studio of lock.studios) {
+    validateStudioSlug(studio.slug);
+    if (seenSlugs.has(studio.slug)) {
+      throw new Error(`Duplicate studio slug in studios.lock.json: ${studio.slug}`);
+    }
+    seenSlugs.add(studio.slug);
+
+    const scheme = String(studio.urlScheme ?? studio.slug).toLowerCase();
+    if (seenSchemes.has(scheme)) {
+      throw new Error(`Duplicate urlScheme ${scheme} in studios.lock.json (studio: ${studio.slug})`);
+    }
+    seenSchemes.add(scheme);
+
+    const distDir = path.resolve(ROOT, studio.distIosPath);
+    const manifestPath = path.join(distDir, 'studio.manifest.json');
+    const targetDir = assertSafeTargetDir(HUB_STUDIOS_DIR, studio.slug);
+    const fallback = FALLBACK_META[studio.slug] ?? {
+      tagline: `${studio.name} Studio`,
+      replaces: '',
+      accentHex: '#60a5fa',
+      supportedExtensions: [],
+      handoffIn: [],
+      handoffOut: [],
+      supportsApplePencil: true,
+      requiresCamera: false,
+      requiresVideoExport: false,
+    };
+
+    let bundled = false;
+    let manifest = null;
+    let bundleSha256 = studio.bundleSha256 ?? null;
+
+    if (fs.existsSync(distDir) && fs.existsSync(manifestPath)) {
+      manifest = validateStudioManifest(
+        JSON.parse(fs.readFileSync(manifestPath, 'utf8')),
+        studio.slug,
+        path.relative(ROOT, manifestPath),
+      );
+      copyDirRecursive(distDir, targetDir);
+      injectPwaShimIntoEntry(targetDir, manifest.entry || 'index.html');
+      splitOversizedAssets(targetDir, studio.slug, chunkManifest);
+      bundleSha256 = computeDirectorySha256(targetDir);
+      bundled = true;
+      console.log(
+        `[sync-studios] Synced ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)} (sha256:${bundleSha256.slice(0, 12)})`,
+      );
+    } else if (
+      studio.staticWeb &&
+      fs.existsSync(distDir) &&
+      fs.existsSync(path.join(distDir, studio.entry || 'index.html'))
+    ) {
+      manifest = validateStudioManifest(
+        {
+          schemaVersion: 1,
+          slug: studio.slug,
+          name: studio.name,
+          version: studio.version ?? '1.0.0',
+          discipline: studio.discipline,
+          tagline: studio.tagline ?? fallback.tagline,
+          replaces: studio.replaces ?? fallback.replaces,
+          accentHex: studio.accentHex ?? fallback.accentHex,
+          icon: studio.icon ?? (fs.existsSync(path.join(distDir, 'icon.svg')) ? 'icon.svg' : null),
+          entry: studio.entry ?? 'index.html',
+          pluginName: studio.pluginName ?? studio.slug,
+          supportedExtensions: studio.supportedExtensions ?? fallback.supportedExtensions,
+          handoffIn: studio.handoffIn ?? fallback.handoffIn,
+          handoffOut: studio.handoffOut ?? fallback.handoffOut,
+          minRamMb: studio.minRamMb ?? 256,
+          supportsApplePencil: studio.supportsApplePencil ?? fallback.supportsApplePencil,
+          requiresCamera: studio.requiresCamera ?? fallback.requiresCamera,
+          requiresVideoExport: studio.requiresVideoExport ?? fallback.requiresVideoExport,
+          odrPacks: studio.odrPacks ?? [],
+        },
+        studio.slug,
+        `studios.lock.json:${studio.slug}`,
+      );
+      copyDirRecursive(distDir, targetDir, STATIC_STUDIO_SKIP_ROOT_FILES);
+      injectPwaShimIntoEntry(targetDir, manifest.entry, true);
+      splitOversizedAssets(targetDir, studio.slug, chunkManifest);
+      bundleSha256 = computeDirectorySha256(targetDir);
+      bundled = true;
+      console.log(
+        `[sync-studios] Synced static web studio ${studio.slug} v${manifest.version} -> ${path.relative(ROOT, targetDir)} (sha256:${bundleSha256.slice(0, 12)})`,
+      );
+    } else {
+      missingCount += 1;
+      const msg = `[sync-studios] Pending module build for ${studio.slug} (expected ${path.relative(ROOT, manifestPath)})`;
+      if (strict) {
+        throw new Error(msg);
+      }
+      console.warn(msg);
+    }
+
+    if (bundled && bundleSha256) {
+      if (verifyLock && studio.bundleSha256 && studio.bundleSha256 !== bundleSha256) {
+        throw new Error(
+          `Bundle SHA-256 mismatch for ${studio.slug}: lock=${studio.bundleSha256}, actual=${bundleSha256}`,
+        );
+      }
+      if (updateLock) {
+        if (studio.bundleSha256 !== bundleSha256) {
+          studio.bundleSha256 = bundleSha256;
+          lockChanged = true;
+        }
+        if (studio.repoPath && !studio.staticWeb) {
+          const head = readGitHead(path.resolve(ROOT, studio.repoPath));
+          if (head && studio.gitCommit !== head) {
+            studio.gitCommit = head;
+            lockChanged = true;
+          }
+        }
+      }
+    }
+
+    const pluginName = manifest?.pluginName ?? studio.slug;
+    if (seenPlugins.has(pluginName)) {
+      throw new Error(`Duplicate pluginName ${pluginName} in studios.lock.json (studio: ${studio.slug})`);
+    }
+    seenPlugins.add(pluginName);
+
+    const supportedExtensions = mergeUniqueExtensions(
+      manifest?.supportedExtensions ?? fallback.supportedExtensions,
+      studio.extraExtensions ?? fallback.supportedExtensions.filter((e) => e === 'heic' || e === 'heif'),
+    );
+
+    const merged = {
+      schemaVersion: 1,
+      slug: studio.slug,
+      name: manifest?.name ?? studio.name,
+      version: manifest?.version ?? studio.version ?? '0.1.0-dev',
+      discipline: manifest?.discipline ?? studio.discipline,
+      tagline: manifest?.tagline ?? fallback.tagline,
+      replaces: manifest?.replaces ?? fallback.replaces,
+      accentHex: manifest?.accentHex ?? fallback.accentHex,
+      icon: bundled && manifest?.icon ? `./studios/${studio.slug}/${manifest.icon}` : null,
+      entry: `./studios/${studio.slug}/${manifest?.entry ?? 'index.html'}`,
+      pluginName,
+      urlScheme: scheme,
+      supportedExtensions,
+      handoffIn: manifest?.handoffIn ?? fallback.handoffIn,
+      handoffOut: manifest?.handoffOut ?? fallback.handoffOut,
+      minRamMb: manifest?.minRamMb ?? 256,
+      supportsApplePencil: manifest?.supportsApplePencil ?? fallback.supportsApplePencil,
+      requiresCamera: manifest?.requiresCamera ?? fallback.requiresCamera,
+      requiresVideoExport: manifest?.requiresVideoExport ?? fallback.requiresVideoExport,
+      odrPacks: manifest?.odrPacks ?? studio.odrPacks ?? [],
+      gitCommit: studio.gitCommit ?? null,
+      bundleSha256,
+      bundled,
+    };
+
+    resolvedStudios.push(merged);
+  }
+
+  const extToStudio = buildCanonicalExtensionRouting(resolvedStudios);
+
+  fs.writeFileSync(
+    GENERATED_JSON,
+    JSON.stringify(
+      {
+        generatedAt: new Date().toISOString(),
+        host: lock.host,
+        studios: resolvedStudios,
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+
+  fs.writeFileSync(CHUNK_MANIFEST_JSON, JSON.stringify(chunkManifest, null, 2) + '\n');
+
+  fs.writeFileSync(
+    DOC_TYPES_JSON,
+    JSON.stringify(
+      {
+        bundleId: lock.host.bundleId,
+        urlSchemes: ['openscienceinfra', ...resolvedStudios.map((s) => s.urlScheme)],
+        extensionRouting: extToStudio,
+        documentTypes: resolvedStudios.map((s) => ({
+          studio: s.slug,
+          name: `${s.name} Document`,
+          extensions: s.supportedExtensions,
+        })),
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+
+  fs.writeFileSync(RUST_ROUTING_RS, renderRustRoutingModule(extToStudio, resolvedStudios));
+
+  if (updateLock && lockChanged) {
+    fs.writeFileSync(LOCK_PATH, JSON.stringify(lock, null, 2) + '\n');
+    console.log('[sync-studios] Updated studios.lock.json with pinned gitCommit and bundleSha256 digests.');
+  }
+
+  console.log(
+    `[sync-studios] Wrote ${resolvedStudios.length} studios (${resolvedStudios.length - missingCount} bundled, ${missingCount} pending) and ${Object.keys(extToStudio).length} canonical file extension routes.`,
+  );
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runSync({
+    strict: process.argv.includes('--strict'),
+    verifyLock: process.argv.includes('--verify-lock'),
+    updateLock: process.argv.includes('--update-lock'),
+  });
+}

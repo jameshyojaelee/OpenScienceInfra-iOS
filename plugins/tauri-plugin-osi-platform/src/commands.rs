@@ -2,7 +2,7 @@
 //! the snake_case forms of the camelCase keys `bridge.ts` sends.
 
 use base64::Engine;
-use tauri::{command, AppHandle, Emitter, Runtime, State};
+use tauri::{command, AppHandle, Emitter, Runtime, State, Webview};
 
 use crate::{
     error::{Error, Result},
@@ -37,6 +37,29 @@ fn decode_b64(field: &str, value: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(B64.decode(value.as_bytes())?)
 }
 
+/// Derives the caller's studio slug from the host-controlled WebView URL rather than trusting
+/// JS-supplied parameters. Returns `None` when the caller is the Hub shell (`/` or `/index.html`).
+pub(crate) fn caller_studio_from_url(url: &str) -> Option<String> {
+    let path = url
+        .split_once("://")
+        .map(|(_, rest)| rest.find('/').map(|i| &rest[i..]).unwrap_or("/"))
+        .unwrap_or(url);
+    let clean = path.split(&['?', '#'][..]).next().unwrap_or(path);
+    let rest = clean.strip_prefix("/studios/")?;
+    let slug = rest.split('/').next()?.trim();
+    if slug.is_empty() {
+        return None;
+    }
+    Some(slug.to_ascii_lowercase())
+}
+
+fn webview_caller_studio<R: Runtime>(webview: &Webview<R>) -> Option<String> {
+    webview
+        .url()
+        .ok()
+        .and_then(|u| caller_studio_from_url(u.as_str()))
+}
+
 // ---------------------------------------------------------------------------------------------
 // System
 // ---------------------------------------------------------------------------------------------
@@ -61,9 +84,15 @@ pub(crate) async fn get_system_info<R: Runtime>(
 #[command]
 pub(crate) async fn set_strict_offline<R: Runtime>(
     app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
     enabled: bool,
 ) -> Result<bool> {
+    if let Some(caller) = webview_caller_studio(&webview) {
+        return Err(Error::PermissionDenied(format!(
+            "studio {caller:?} cannot modify Strict Offline Mode (Hub shell only)"
+        )));
+    }
     let core = state.core.clone();
     let value = blocking(move || core.set_strict_offline(enabled)).await?;
     let _ = app.emit(
@@ -207,11 +236,21 @@ pub(crate) async fn vault_read_bytes<R: Runtime>(
 #[command]
 pub(crate) async fn vault_write_bytes<R: Runtime>(
     _app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
     studio_slug: String,
     relative_name: String,
     bytes_base64: String,
 ) -> Result<PickedFile> {
+    if let Some(caller) = webview_caller_studio(&webview) {
+        let caller_folder = crate::vault::studio_folder_path(&caller)?;
+        let requested_folder = crate::vault::studio_folder_path(&studio_slug)?;
+        if caller_folder != requested_folder {
+            return Err(Error::PermissionDenied(format!(
+                "studio {caller:?} cannot write into studio folder {studio_slug:?}"
+            )));
+        }
+    }
     let core = state.core.clone();
     blocking(move || {
         let bytes = decode_b64("bytesBase64", &bytes_base64, MAX_READ_BYTES as usize)?;
@@ -425,9 +464,18 @@ pub(crate) async fn video_export_cancel<R: Runtime>(
 #[command]
 pub(crate) async fn create_handoff<R: Runtime>(
     app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
     input: CreateHandoffInput,
 ) -> Result<HandoffPayload> {
+    if let Some(caller) = webview_caller_studio(&webview) {
+        if !input.from_studio.eq_ignore_ascii_case(&caller) {
+            return Err(Error::PermissionDenied(format!(
+                "studio {caller:?} cannot spoof handoff from {:?}",
+                input.from_studio
+            )));
+        }
+    }
     let core = state.core.clone();
     let payload = blocking(move || handoff::create(core.vault(), input)).await?;
     let _ = app.emit(
@@ -555,6 +603,21 @@ mod tests {
         assert_eq!(
             decode_b64("x", &B64.encode([0u8; 10]), 10).unwrap().len(),
             10
+        );
+    }
+
+    #[test]
+    fn caller_studio_is_derived_from_webview_url() {
+        assert_eq!(caller_studio_from_url("tauri://localhost"), None);
+        assert_eq!(caller_studio_from_url("tauri://localhost/"), None);
+        assert_eq!(caller_studio_from_url("tauri://localhost/index.html"), None);
+        assert_eq!(
+            caller_studio_from_url("tauri://localhost/studios/flowcyto/index.html?file=a.fcs"),
+            Some("flowcyto".into())
+        );
+        assert_eq!(
+            caller_studio_from_url("https://app.openscienceinfra.com/studios/CytoCount/"),
+            Some("cytocount".into())
         );
     }
 }

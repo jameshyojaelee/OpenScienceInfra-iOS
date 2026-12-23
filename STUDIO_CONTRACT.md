@@ -1,6 +1,19 @@
-# Open Science Infra — iOS/iPadOS Studio Plugin Contract (v1)
+# Open Science Infra — iOS/iPadOS Studio Plugin Contract (v2)
 
-This document is the single source of truth for integrating any Open Science Infra studio (the initial 6 studios and all future apps #7+) into the unified `OpenScienceInfra-iOS` Tauri v2 iOS/iPadOS application.
+This document is the single source of truth for integrating any Open Science Infra studio (the 7 core studios—pStash, FlowCyto, Pixelogy, CytoCount, BondSmith, SigCurve, FigSmith—and all future apps #8+) into the unified `OpenScienceInfra-iOS` Tauri v2 iOS/iPadOS & PWA application.
+
+---
+
+## 0. OSI v2 Platform Invariants
+
+Every studio and host component MUST obey these cross-platform OSI v2 contracts:
+
+1. **Naming & Vault Root:** Packages and CLIs publish under `@openscienceinfra/*` / `openscienceinfra`. Desktop Project Vaults default to `~/OSI-Vault/<project>/`; iOS sandboxes use `<App>/Documents/OSI-Vault/` with canonical artifact folders `{Plasmids, Cytometry, Imaging, CellCounts, Chemistry, Stats, Figures, Handoff}` plus dynamic `Apps/<slug>/` for App #8+ and root-level study design files (`samples.csv`, `design.json`).
+2. **Spatial Calibration (`um_per_px`):** Canonical physical calibration unit is `um_per_px` (positive floating-point µm/pixel). Missing calibration MUST remain `null` with `calibrationSource: "uncalibrated"` and `status: "refused"` for physical-unit metrics—NEVER fabricate `1.0 µm/px`. Downsized/annotated raster exports MUST propagate `umPerExportedPx`.
+3. **Default Categorical Palette (`okabe-ito`):** All cross-studio categorical plots and figure exports default to `okabe-ito` (`["#E69F00", "#56B4E9", "#009E73", "#F0E442", "#0072B2", "#D55E00", "#CC79A7", "#000000"]`) with a `>=7pt` font floor.
+4. **Privacy Default (`Summary-Only`) & Hub-Only Strict Offline:** Default privacy tier is `summary_only` (zero pixels emitted to external/AI clients by default without hash-bound approval; typed metadata allowlist). `set_strict_offline` is restricted exclusively to the Hub shell (`osi-platform:hub`); mounted studio sub-apps CANNOT downgrade Strict Offline Mode or write across another studio's Vault folder.
+5. **Cross-Studio Handoff (`osi-handoff-v2`):** Immutable Vault envelopes live at `OSI-Vault/Handoff/<uuid>/envelope.json` (with `handoff.json` v1 dual-read compatibility), open studio slugs, closed payload contracts (`osi.panel.svg/1`, `osi.panel.svg-raster/1`, `osi.panel.png/1`, `osi.table/1`, `osi.plate/1`, `osi.roi/1`, `osi.design/1`), mandatory payload `sha256` verification, provenance (`sourceUri`, `sourceRev`, `appVersion`, `recipeSha256`, `rawInputSha256s[]`, `attachedFiles[]`), and `application/vnd.osi.artifact-ref+json` Vault-reference mode for large (>512 MiB) datasets.
+6. **Batch Imports (`osi.refs/1`):** Multi-file imports never overwrite colliding basenames (keyed by folder + content SHA-256) and pass a dot-free Run ID (`?run=<runId>`) pointing to `OSI-Vault/Handoff/Runs/<runId>/osi-refs.json`.
 
 ---
 
@@ -75,15 +88,16 @@ When a studio runs inside `OpenScienceInfra-iOS`, the host injects `window.__OSI
 export interface OsiHostContext {
   readonly schemaVersion: 1;
   readonly hostVersion: string;
-  readonly platform: "ios" | "ipados";
+  readonly platform: "ios" | "ipados" | "macos" | "windows" | "linux";
   readonly studioSlug: string;
   readonly vaultRoot: string;
   readonly safeAreaInsets: { top: number; right: number; bottom: number; left: number };
   readonly applePencilConnected: boolean;
   readonly pendingOpenFile?: string | null;
   readonly pendingHandoffId?: string | null;
+  readonly pendingRunId?: string | null;
   readonly returnToHub: () => void;
-  readonly openStudio: (slug: string, options?: { handoffId?: string; filePath?: string }) => Promise<void>;
+  readonly openStudio: (slug: string, options?: { handoffId?: string; filePath?: string; runId?: string }) => Promise<void>;
 }
 ```
 

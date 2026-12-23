@@ -13,12 +13,14 @@
       "discipline": "biology",
       "repoPath": "../pStash",
       "repoUrl": "https://github.com/jameshyojaelee/pStash.git",
+      "gitCommit": "799189b529b2cb3503add7020b21433853e8f0b4",
       "distIosPath": "../pStash/apps/web/dist-ios",
       "pluginCrate": "tauri-plugin-pstash",
       "pluginPath": "../pStash/packages/tauri-plugin-pstash",
       "cargoFeature": "studio-pstash",
       "urlScheme": "pstash",
-      "buildCommand": "npm run build:ios-module"
+      "buildCommand": "npm run build:ios-module",
+      "bundleSha256": "1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11"
     },
     {
       "slug": "flowcyto",
@@ -26,12 +28,14 @@
       "discipline": "biology",
       "repoPath": "../FlowCyto",
       "repoUrl": "https://github.com/jameshyojaelee/FlowCyto.git",
+      "gitCommit": "41c1af5e0e631990e9c509af15fcd6ef92ff6576",
       "distIosPath": "../FlowCyto/apps/web/dist-ios",
       "pluginCrate": "tauri-plugin-flowcyto",
       "pluginPath": "../FlowCyto/crates/tauri-plugin-flowcyto",
       "cargoFeature": "studio-flowcyto",
       "urlScheme": "flowcyto",
-      "buildCommand": "npm run build:ios-module"
+      "buildCommand": "npm run build:ios-module",
+      "bundleSha256": "ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c"
     },
     {
       "slug": "pixelogy",
@@ -39,13 +43,19 @@
       "discipline": "biology",
       "repoPath": "../Pixelogy",
       "repoUrl": "https://github.com/jameshyojaelee/Pixelogy.git",
+      "gitCommit": "1888ad49a346f1ef4cba34f918044bb54cb1f034",
       "distIosPath": "../Pixelogy/apps/web/dist-ios",
       "pluginCrate": "tauri-plugin-pixelogy",
       "pluginPath": "../Pixelogy/crates/tauri-plugin-pixelogy",
       "cargoFeature": "studio-pixelogy",
       "urlScheme": "pixelogy",
       "customProtocol": "bioimg",
-      "buildCommand": "npm run build:ios-module"
+      "extraExtensions": [
+        "heic",
+        "heif"
+      ],
+      "buildCommand": "npm run build:ios-module",
+      "bundleSha256": "a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee"
     },
     {
       "slug": "cytocount",
@@ -53,20 +63,39 @@
       "discipline": "biology",
       "repoPath": "../smart-cell-counter",
       "repoUrl": "https://github.com/jameshyojaelee/CytoCount.git",
+      "gitCommit": "a4da2bd",
       "distIosPath": "../smart-cell-counter/web",
       "staticWeb": true,
-      "version": "2.5.0",
+      "version": "2.6.0",
       "tagline": "On-device brightfield and fluorescence cell counting.",
       "replaces": "Countess 3 FL / manual hemocytometer clickers",
       "accentHex": "#34d399",
       "icon": "icon.svg",
       "urlScheme": "cytocount",
-      "supportedExtensions": ["tif", "tiff", "png", "jpg", "jpeg"],
-      "handoffIn": ["image/tiff", "image/png", "image/jpeg"],
-      "handoffOut": ["text/csv", "image/png", "application/pdf"],
+      "supportedExtensions": [
+        "tif",
+        "tiff",
+        "png",
+        "jpg",
+        "jpeg",
+        "heic",
+        "heif"
+      ],
+      "handoffIn": [
+        "image/tiff",
+        "image/png",
+        "image/jpeg",
+        "image/heic"
+      ],
+      "handoffOut": [
+        "text/csv",
+        "image/png",
+        "application/pdf"
+      ],
       "supportsApplePencil": false,
       "requiresCamera": true,
-      "requiresVideoExport": false
+      "requiresVideoExport": false,
+      "bundleSha256": "29afe3745c05d0abee86e31e84648d7b4d2dbd3b2aa503a2c9b2030a344f850c"
     },
     {
       "slug": "bondsmith",
@@ -74,13 +103,15 @@
       "discipline": "chemistry",
       "repoPath": "../BondSmith",
       "repoUrl": "https://github.com/jameshyojaelee/BondSmith.git",
+      "gitCommit": "734133526e547afbaa931be2563aaffbeaa64fd5",
       "distIosPath": "../BondSmith/apps/desktop/dist-ios",
       "pluginCrate": "tauri-plugin-bondsmith",
       "pluginPath": "../BondSmith/crates/tauri-plugin-bondsmith",
       "cargoFeature": "studio-bondsmith",
       "urlScheme": "bondsmith",
       "xcframework": "../BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework",
-      "buildCommand": "npm run build:ios-module"
+      "buildCommand": "pnpm run build:ios-module",
+      "bundleSha256": "0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51"
     },
     {
       "slug": "sigcurve",
@@ -88,12 +119,14 @@
       "discipline": "analysis",
       "repoPath": "../SigCurve",
       "repoUrl": "https://github.com/jameshyojaelee/SigCurve.git",
+      "gitCommit": "0f4dab03dbdf8ae96a03c2816023259be958ae47",
       "distIosPath": "../SigCurve/apps/web/dist-ios",
       "pluginCrate": "tauri-plugin-sigcurve",
       "pluginPath": "../SigCurve/crates/tauri-plugin-sigcurve",
       "cargoFeature": "studio-sigcurve",
       "urlScheme": "sigcurve",
-      "buildCommand": "npm run build:ios-module"
+      "buildCommand": "npm run build:ios-module",
+      "bundleSha256": "9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9"
     },
     {
       "slug": "figsmith",
@@ -101,14 +134,18 @@
       "discipline": "analysis",
       "repoPath": "../FigSmith",
       "repoUrl": "https://github.com/jameshyojaelee/FigSmith.git",
+      "gitCommit": "ba76044ea7c29ef0e4e9853cde22fe1faf2756e2",
       "distIosPath": "../FigSmith/apps/web/dist-ios",
       "pluginCrate": "tauri-plugin-figsmith",
       "pluginPath": "../FigSmith/crates/tauri-plugin-figsmith",
       "cargoFeature": "studio-figsmith",
       "urlScheme": "figsmith",
       "customProtocol": "figasset",
-      "odrPacks": ["figsmith-icons-full"],
-      "buildCommand": "npm run build:ios-module"
+      "odrPacks": [
+        "figsmith-icons-full"
+      ],
+      "buildCommand": "npm run build:ios-module",
+      "bundleSha256": "0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15"
     }
   ]
 }

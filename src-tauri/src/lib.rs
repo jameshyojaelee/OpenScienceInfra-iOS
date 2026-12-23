@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+mod generated_routing;
+
 #[derive(Default)]
 struct PendingOpenFiles(Mutex<Vec<OpenFileEventPayload>>);
 
@@ -24,41 +26,26 @@ fn osi_host_drain_pending_open_files(state: State<'_, PendingOpenFiles>) -> Vec<
         .unwrap_or_default()
 }
 
-/// Extension-to-studio router aligned with `studios.lock.json`.
+/// Extension-to-studio router generated 1:1 from `studios.lock.json` via `sync-studios.mjs`.
 pub fn route_extension_to_studio(ext: &str) -> Option<&'static str> {
-    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
-        "pstash" | "dna" | "rna" | "prot" | "ftrs" | "gb" | "gbk" | "genbank" | "ape" | "fa"
-        | "fasta" | "fna" | "faa" | "fastq" | "fq" | "ab1" | "abi" | "scf" | "ztr" | "gff"
-        | "gff3" | "xdna" | "embl" | "sbol" => Some("pstash"),
-
-        "fcs" | "wsp" | "flowcyto" => Some("flowcyto"),
-
-        "tif" | "tiff" | "ome" | "czi" | "nd2" | "lif" | "svs" | "qptiff" | "dcm" | "nii"
-        | "dng" => Some("pixelogy"),
-
-        "chem" | "chemz" | "mol" | "sdf" | "cdxml" | "cdx" | "jdx" | "dx" | "fid" => {
-            Some("bondsmith")
-        }
-
-        "sigcurve" | "pzfx" | "prism" | "csv" | "tsv" | "xlsx" => Some("sigcurve"),
-
-        "figsmith" | "figsmithz" | "svg" => Some("figsmith"),
-
-        _ => None,
+    let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return None;
     }
+    generated_routing::CANONICAL_EXTENSION_ROUTES
+        .iter()
+        .find(|(e, _)| *e == clean.as_str())
+        .map(|(_, studio)| *studio)
 }
 
-/// Custom URL scheme router (`pstash://`, `flowcyto://`, `pixelogy://`, etc.).
+/// Custom URL scheme router (`pstash://`, `flowcyto://`, `pixelogy://`, `cytocount://`, etc.)
+/// generated 1:1 from `studios.lock.json`.
 pub fn route_url_scheme_to_studio(scheme: &str) -> Option<&'static str> {
-    match scheme.to_ascii_lowercase().as_str() {
-        "pstash" => Some("pstash"),
-        "flowcyto" => Some("flowcyto"),
-        "pixelogy" => Some("pixelogy"),
-        "bondsmith" => Some("bondsmith"),
-        "sigcurve" => Some("sigcurve"),
-        "figsmith" => Some("figsmith"),
-        _ => None,
-    }
+    let clean = scheme.trim().to_ascii_lowercase();
+    generated_routing::CANONICAL_URL_SCHEMES
+        .iter()
+        .find(|(s, _)| *s == clean.as_str())
+        .map(|(_, studio)| *studio)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +76,7 @@ const OSI_HOST_INIT_SCRIPT: &str = r##"
     applePencilConnected: isPad,
     pendingOpenFile: params.get("file"),
     pendingHandoffId: params.get("handoff"),
+    pendingRunId: params.get("run"),
     returnToHub: function () {
       document.documentElement.style.transition = "opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)";
       document.documentElement.style.opacity = "0";
@@ -98,6 +86,7 @@ const OSI_HOST_INIT_SCRIPT: &str = r##"
       var qs = new URLSearchParams();
       if (options && options.handoffId) qs.set("handoff", options.handoffId);
       if (options && options.filePath) qs.set("file", options.filePath);
+      if (options && options.runId) qs.set("run", options.runId);
       var suffix = qs.toString() ? ("?" + qs.toString()) : "";
       document.documentElement.style.transition = "opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)";
       document.documentElement.style.opacity = "0";
@@ -129,6 +118,8 @@ fn osi_host_enabled_studios() -> Vec<&'static str> {
     studios.push("flowcyto");
     #[cfg(feature = "studio-pixelogy")]
     studios.push("pixelogy");
+    // CytoCount is a zero-Rust static web studio bundled in every build.
+    studios.push("cytocount");
     #[cfg(feature = "studio-bondsmith")]
     studios.push("bondsmith");
     #[cfg(feature = "studio-sigcurve")]
@@ -243,29 +234,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn routes_all_six_studio_extensions() {
+    fn routes_all_seven_studio_extensions_and_heic_csv() {
         assert_eq!(route_extension_to_studio("dna"), Some("pstash"));
         assert_eq!(route_extension_to_studio(".AB1"), Some("pstash"));
         assert_eq!(route_extension_to_studio("fcs"), Some("flowcyto"));
         assert_eq!(route_extension_to_studio("wsp"), Some("flowcyto"));
         assert_eq!(route_extension_to_studio("tiff"), Some("pixelogy"));
         assert_eq!(route_extension_to_studio("czi"), Some("pixelogy"));
+        assert_eq!(route_extension_to_studio("HEIC"), Some("pixelogy"));
+        assert_eq!(route_extension_to_studio("heif"), Some("pixelogy"));
         assert_eq!(route_extension_to_studio("chemz"), Some("bondsmith"));
         assert_eq!(route_extension_to_studio("jdx"), Some("bondsmith"));
         assert_eq!(route_extension_to_studio("pzfx"), Some("sigcurve"));
         assert_eq!(route_extension_to_studio("prism"), Some("sigcurve"));
+        assert_eq!(route_extension_to_studio("csv"), Some("sigcurve"));
+        assert_eq!(route_extension_to_studio("tsv"), Some("sigcurve"));
         assert_eq!(route_extension_to_studio("figsmith"), Some("figsmith"));
         assert_eq!(route_extension_to_studio("svg"), Some("figsmith"));
         assert_eq!(route_extension_to_studio("unknown"), None);
     }
 
     #[test]
-    fn routes_custom_url_schemes() {
+    fn routes_custom_url_schemes_and_includes_cytocount() {
         assert_eq!(route_url_scheme_to_studio("pstash"), Some("pstash"));
         assert_eq!(route_url_scheme_to_studio("FlowCyto"), Some("flowcyto"));
         assert_eq!(route_url_scheme_to_studio("pixelogy"), Some("pixelogy"));
+        assert_eq!(route_url_scheme_to_studio("cytocount"), Some("cytocount"));
         assert_eq!(route_url_scheme_to_studio("bondsmith"), Some("bondsmith"));
         assert_eq!(route_url_scheme_to_studio("sigcurve"), Some("sigcurve"));
         assert_eq!(route_url_scheme_to_studio("figsmith"), Some("figsmith"));
+        assert!(osi_host_enabled_studios().contains(&"cytocount"));
+        assert!(generated_routing::CANONICAL_STUDIO_FOLDERS
+            .iter()
+            .any(|(slug, folder)| *slug == "cytocount" && *folder == "CellCounts"));
     }
 }

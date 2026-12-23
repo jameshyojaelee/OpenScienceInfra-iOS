@@ -2,12 +2,12 @@
 
 [default]
 description = """
-Grants every `plugin:osi-platform|*` command from STUDIO_CONTRACT.md section 4 to the
-webviews the host capability lists (the hub and every studio webview).
+Default studio-safe `plugin:osi-platform|*` permissions. Intentionally omits
+`allow-set-strict-offline` so mounted studio sub-apps cannot downgrade Strict Offline Mode;
+Hub-only privileges live in `osi-platform:hub`.
 """
 permissions = [
   "allow-get-system-info",
-  "allow-set-strict-offline",
   "allow-pick-files",
   "allow-pick-folder",
   "allow-save-or-share-file",

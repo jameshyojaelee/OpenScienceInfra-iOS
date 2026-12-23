@@ -48,16 +48,74 @@
 
   function studioForExt(ext) {
     var map = {
-      pstash: 'pstash', dna: 'pstash', rna: 'pstash', prot: 'pstash', gb: 'pstash',
-      gbk: 'pstash', ape: 'pstash', fa: 'pstash', fasta: 'pstash', fastq: 'pstash', ab1: 'pstash',
-      fcs: 'flowcyto', wsp: 'flowcyto', flowcyto: 'flowcyto',
-      tif: 'pixelogy', tiff: 'pixelogy', czi: 'pixelogy', nd2: 'pixelogy', lif: 'pixelogy',
-      svs: 'pixelogy', dcm: 'pixelogy', nii: 'pixelogy', png: 'pixelogy', jpg: 'pixelogy', jpeg: 'pixelogy', dng: 'pixelogy',
-      chem: 'bondsmith', chemz: 'bondsmith', mol: 'bondsmith', sdf: 'bondsmith', cdxml: 'bondsmith', jdx: 'bondsmith', dx: 'bondsmith', fid: 'bondsmith',
-      sigcurve: 'sigcurve', pzfx: 'sigcurve', prism: 'sigcurve', csv: 'sigcurve', tsv: 'sigcurve', xlsx: 'sigcurve',
+      pstash: 'pstash', dna: 'pstash', rna: 'pstash', prot: 'pstash', ftrs: 'pstash',
+      gb: 'pstash', gbk: 'pstash', genbank: 'pstash', ape: 'pstash', fa: 'pstash',
+      fasta: 'pstash', fna: 'pstash', faa: 'pstash', fastq: 'pstash', fq: 'pstash',
+      ab1: 'pstash', abi: 'pstash', scf: 'pstash', ztr: 'pstash', gff: 'pstash',
+      gff3: 'pstash', xdna: 'pstash', embl: 'pstash', sbol: 'pstash',
+      fcs: 'flowcyto', lmd: 'flowcyto', wsp: 'flowcyto', flowcyto: 'flowcyto',
+      tif: 'pixelogy', tiff: 'pixelogy', ome: 'pixelogy', czi: 'pixelogy', nd2: 'pixelogy',
+      lif: 'pixelogy', svs: 'pixelogy', qptiff: 'pixelogy', dcm: 'pixelogy', nii: 'pixelogy',
+      png: 'pixelogy', jpg: 'pixelogy', jpeg: 'pixelogy', dng: 'pixelogy', heic: 'pixelogy', heif: 'pixelogy',
+      chem: 'bondsmith', chemz: 'bondsmith', mol: 'bondsmith', sdf: 'bondsmith',
+      cdxml: 'bondsmith', cdx: 'bondsmith', jdx: 'bondsmith', dx: 'bondsmith', fid: 'bondsmith',
+      sigcurve: 'sigcurve', pzfx: 'sigcurve', prism: 'sigcurve', csv: 'sigcurve', tsv: 'sigcurve', xlsx: 'sigcurve', xls: 'sigcurve',
       figsmith: 'figsmith', figsmithz: 'figsmith', svg: 'figsmith',
     };
     return map[ext] || null;
+  }
+
+  function mimeForExt(ext) {
+    var mimes = {
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      tif: 'image/tiff',
+      tiff: 'image/tiff',
+      heic: 'image/heic',
+      heif: 'image/heif',
+      dng: 'image/x-adobe-dng',
+      svg: 'image/svg+xml',
+      csv: 'text/csv',
+      tsv: 'text/tab-separated-values',
+      json: 'application/json',
+    };
+    return mimes[ext] || 'application/octet-stream';
+  }
+
+  function sanitizeSubdir(webkitRelativePath) {
+    if (!webkitRelativePath || typeof webkitRelativePath !== 'string') return '';
+    var parts = webkitRelativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+    if (parts.length <= 1) return '';
+    parts.pop(); // drop basename
+    var safe = [];
+    for (var i = 0; i < parts.length; i++) {
+      var seg = parts[i].trim();
+      if (!seg || seg === '.' || seg === '..' || seg.charAt(0) === '.') continue;
+      safe.push(seg.replace(/[:*?"<>|]/g, '_'));
+    }
+    return safe.join('/');
+  }
+
+  function splitNameExt(name) {
+    var idx = name.lastIndexOf('.');
+    if (idx > 0 && idx + 1 < name.length) {
+      return { stem: name.slice(0, idx), ext: name.slice(idx + 1) };
+    }
+    return { stem: name, ext: '' };
+  }
+
+  function fallbackHashHex(bytes) {
+    // Deterministic 64-bit FNV-1a-derived hex fallback when crypto.subtle is unavailable.
+    var h1 = 0x811c9dc5;
+    var h2 = 0x9e3779b9;
+    for (var i = 0; i < bytes.length; i++) {
+      h1 ^= bytes[i];
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= bytes[i] ^ (i & 0xff);
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
   }
 
   function uint8ToBase64(bytes) {
@@ -217,23 +275,49 @@
 
   async function storePickedFile(file, preferredStudio) {
     var buf = new Uint8Array(await file.arrayBuffer());
+    var contentSha256 = (await sha256Hex(buf)) || fallbackHashHex(buf);
+    var shortHash = contentSha256.slice(0, 8);
     var ext = extOf(file.name);
     var owner = preferredStudio || studioForExt(ext);
     var folder = (owner && STUDIO_FOLDER[owner]) || 'Imports';
-    var relPath = 'OSI-Vault/' + folder + '/' + file.name;
+    var subDir = sanitizeSubdir(file.webkitRelativePath);
+    var prefix = 'OSI-Vault/' + folder + '/' + (subDir ? subDir + '/' : '');
+    var relPath = prefix + file.name;
+
+    // Never silently overwrite a colliding filename (e.g. two Tube_001.fcs from different folders).
+    var existing = await idbGet(VAULT_STORE, relPath);
+    if (existing && existing.sha256 && existing.sha256 !== contentSha256) {
+      var parts = splitNameExt(file.name);
+      var uniqueName = parts.ext
+        ? parts.stem + '__' + shortHash + '.' + parts.ext
+        : file.name + '__' + shortHash;
+      relPath = prefix + uniqueName;
+    } else if (existing && !existing.sha256 && existing.bytesBase64 !== uint8ToBase64(buf)) {
+      var partsLegacy = splitNameExt(file.name);
+      var uniqueLegacy = partsLegacy.ext
+        ? partsLegacy.stem + '__' + shortHash + '.' + partsLegacy.ext
+        : file.name + '__' + shortHash;
+      relPath = prefix + uniqueLegacy;
+    }
+
+    var finalName = relPath.split('/').pop() || file.name;
     await idbPut(VAULT_STORE, {
       path: relPath,
-      name: file.name,
+      name: finalName,
+      originalName: file.name,
+      relativePath: subDir ? subDir + '/' + file.name : file.name,
       extension: ext,
       sizeBytes: buf.byteLength,
+      sha256: contentSha256,
       bytesBase64: uint8ToBase64(buf),
       updatedAt: Date.now(),
     });
     return {
       path: relPath,
-      name: file.name,
+      name: finalName,
       extension: ext,
       sizeBytes: buf.byteLength,
+      sha256: contentSha256,
     };
   }
 
@@ -252,6 +336,9 @@
         };
 
       case 'set_strict_offline': {
+        if (slug !== 'hub') {
+          throw new Error('Permission denied: only the Hub shell may change Strict Offline Mode');
+        }
         var enabled = Boolean(args.enabled);
         localStorage.setItem(OFFLINE_KEY, enabled ? '1' : '0');
         broadcastEvent('osi:strict-offline-changed', { enabled: enabled });
@@ -347,15 +434,26 @@
       }
 
       case 'vault_write_bytes': {
-        var folder = STUDIO_FOLDER[args.studioSlug] || 'Imports';
+        var requestedStudio = String(args.studioSlug || '');
+        if (slug !== 'hub' && requestedStudio && requestedStudio.toLowerCase() !== slug && requestedStudio.toLowerCase() !== 'handoff') {
+          throw new Error('Permission denied: studio ' + slug + ' cannot write to ' + requestedStudio);
+        }
+        var folder = requestedStudio.toLowerCase() === 'handoff'
+          ? 'Handoff'
+          : (STUDIO_FOLDER[requestedStudio] || 'Imports');
         var relName = String(args.relativeName || 'untitled').replace(/^\/+/, '');
+        if (relName.indexOf('..') !== -1 || relName.indexOf('\\') !== -1) {
+          throw new Error('Invalid vault path: ' + relName);
+        }
         var fullPath = 'OSI-Vault/' + folder + '/' + relName;
         var raw = base64ToUint8(args.bytesBase64 || '');
+        var writeSha = (await sha256Hex(raw)) || fallbackHashHex(raw);
         var item = {
           path: fullPath,
           name: relName.split('/').pop() || relName,
           extension: extOf(relName),
           sizeBytes: raw.byteLength,
+          sha256: writeSha,
           bytesBase64: args.bytesBase64 || '',
           updatedAt: Date.now(),
         };
@@ -365,6 +463,7 @@
           name: item.name,
           extension: item.extension,
           sizeBytes: item.sizeBytes,
+          sha256: item.sha256,
         };
       }
 
@@ -425,12 +524,18 @@
 
       case 'create_handoff': {
         var inp = args.input || {};
+        if (slug !== 'hub' && inp.fromStudio && inp.fromStudio !== slug) {
+          throw new Error('Permission denied: studio ' + slug + ' cannot spoof handoff from ' + inp.fromStudio);
+        }
         var id =
           typeof crypto !== 'undefined' && crypto.randomUUID
             ? crypto.randomUUID()
             : 'ho-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        var hBytes = base64ToUint8(inp.bytesBase64 || '');
+        var hSha256 = (await sha256Hex(hBytes)) || fallbackHashHex(hBytes);
         var hPath = 'OSI-Vault/Handoff/' + id + '/' + (inp.fileName || 'payload.bin');
         var payload = {
+          protocol: 'osi-handoff-v2',
           handoffId: id,
           fromStudio: inp.fromStudio || slug,
           toStudio: inp.toStudio || 'sigcurve',
@@ -438,9 +543,19 @@
           label: inp.label || inp.fileName || 'Handoff',
           fileName: inp.fileName || 'payload.bin',
           filePath: hPath,
+          sizeBytes: hBytes.byteLength,
+          sha256: hSha256,
           createdAtIso: new Date().toISOString(),
           metadata: inp.metadata || {},
         };
+        if (inp.payloadContract) payload.payloadContract = inp.payloadContract;
+        if (inp.cleanSha256) payload.cleanSha256 = inp.cleanSha256;
+        if (inp.sourceUri) payload.sourceUri = inp.sourceUri;
+        if (inp.sourceRev) payload.sourceRev = inp.sourceRev;
+        if (inp.appVersion) payload.appVersion = inp.appVersion;
+        if (inp.recipeSha256) payload.recipeSha256 = inp.recipeSha256;
+        if (Array.isArray(inp.rawInputSha256s)) payload.rawInputSha256s = inp.rawInputSha256s;
+        if (Array.isArray(inp.attachedFiles)) payload.attachedFiles = inp.attachedFiles;
         await idbPut(HANDOFF_STORE, {
           handoffId: id,
           payload: payload,
@@ -498,9 +613,33 @@
         return {
           path: rec.path,
           name: rec.name,
+          extension: rec.extension || extOf(rec.name),
           bytesBase64: rec.bytesBase64,
           text: new TextDecoder('utf-8', { fatal: false }).decode(rawBytes),
           sizeBytes: rec.sizeBytes,
+          sha256: rec.sha256 || '',
+        };
+      }
+
+      case 'open_image_path':
+      case 'open_file_path':
+      case 'load_image_path': {
+        var imgTarget = args.path || args.filePath || args.file;
+        if (!imgTarget) throw new Error('open_image_path requires a Vault file path');
+        var imgRec = await idbGet(VAULT_STORE, imgTarget);
+        if (!imgRec) throw new Error('Vault image not found: ' + imgTarget);
+        var imgExt = imgRec.extension || extOf(imgRec.name);
+        return {
+          path: imgRec.path,
+          name: imgRec.name,
+          extension: imgExt,
+          mimeType: mimeForExt(imgExt),
+          bytesBase64: imgRec.bytesBase64,
+          sizeBytes: imgRec.sizeBytes,
+          sha256: imgRec.sha256 || '',
+          // OSI v2 spatial calibration invariant: NEVER fabricate 1.0 um/px when uncalibrated.
+          um_per_px: null,
+          calibrationSource: 'uncalibrated',
         };
       }
 
@@ -575,10 +714,10 @@
       }
 
       case 'get_privacy_tier':
-        return localStorage.getItem(PRIVACY_KEY_PREFIX + studioSlug) || 'open_local_default';
+        return localStorage.getItem(PRIVACY_KEY_PREFIX + studioSlug) || 'summary_only';
 
       case 'set_privacy_tier': {
-        var nextTier = String(args.tier || 'open_local_default');
+        var nextTier = String(args.tier || 'summary_only');
         localStorage.setItem(PRIVACY_KEY_PREFIX + studioSlug, nextTier);
         return nextTier;
       }
@@ -678,6 +817,7 @@
     applePencilConnected: isPad,
     pendingOpenFile: params.get('file'),
     pendingHandoffId: params.get('handoff'),
+    pendingRunId: params.get('run'),
     returnToHub: function () {
       document.documentElement.style.transition = 'opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)';
       document.documentElement.style.opacity = '0';
@@ -687,6 +827,7 @@
       var qs = new URLSearchParams();
       if (options && options.handoffId) qs.set('handoff', options.handoffId);
       if (options && options.filePath) qs.set('file', options.filePath);
+      if (options && options.runId) qs.set('run', options.runId);
       var suffix = qs.toString() ? '?' + qs.toString() : '';
       document.documentElement.style.transition = 'opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)';
       document.documentElement.style.opacity = '0';
@@ -744,8 +885,45 @@
     });
   }
 
-  // Mount a native-feeling "<- Hub" button inside CytoCount's top bar when running under OSI Hub.
+  // Mount a native-feeling "<- Hub" button inside CytoCount's top bar when running under OSI Hub,
+  // and deliver any Hub pending file or batch run into CytoCount's #fileInput without modifying CytoCount.
   if (slug === 'cytocount') {
+    var deliverPendingToCytoCount = async function () {
+      var pendingFile = params.get('file');
+      var pendingRun = params.get('run');
+      if (!pendingFile && !pendingRun) return;
+      var inputEl = document.getElementById('fileInput');
+      if (!inputEl || typeof DataTransfer === 'undefined') return;
+      var paths = [];
+      if (pendingRun) {
+        var manifestRec = await idbGet(VAULT_STORE, 'OSI-Vault/Handoff/Runs/' + pendingRun + '/osi-refs.json');
+        if (manifestRec && manifestRec.bytesBase64) {
+          try {
+            var parsed = JSON.parse(new TextDecoder('utf-8').decode(base64ToUint8(manifestRec.bytesBase64)));
+            if (parsed && Array.isArray(parsed.files)) {
+              for (var k = 0; k < parsed.files.length; k++) {
+                if (parsed.files[k] && parsed.files[k].path) paths.push(parsed.files[k].path);
+              }
+            }
+          } catch (_) {}
+        }
+      } else if (pendingFile) {
+        paths.push(pendingFile);
+      }
+      if (!paths.length) return;
+      var dt = new DataTransfer();
+      for (var p = 0; p < paths.length; p++) {
+        var rec = await idbGet(VAULT_STORE, paths[p]);
+        if (!rec || !rec.bytesBase64) continue;
+        var bytes = base64ToUint8(rec.bytesBase64);
+        var fExt = rec.extension || extOf(rec.name);
+        dt.items.add(new File([bytes], rec.name, { type: mimeForExt(fExt) }));
+      }
+      if (dt.files.length > 0) {
+        inputEl.files = dt.files;
+        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    };
     var mountCytoCountHubButton = function () {
       var left = document.querySelector('.topbar-left');
       if (!left || left.querySelector('[data-osi-hub-return]')) return;
@@ -768,6 +946,7 @@
         }
       });
       left.insertBefore(btn, left.firstChild);
+      setTimeout(function () { deliverPendingToCytoCount().catch(function () {}); }, 150);
     };
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', mountCytoCountHubButton, { once: true });

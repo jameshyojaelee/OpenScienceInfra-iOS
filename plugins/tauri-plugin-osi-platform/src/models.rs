@@ -221,7 +221,18 @@ pub struct VideoExportFinishResult {
     pub duration_sec: f64,
 }
 
-/// `createHandoff` input in bridge.ts.
+/// Attached sidecar or referenced Vault file in `osi-handoff-v2`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffAttachedFile {
+    pub path: String,
+    pub name: String,
+    pub mime_type: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// `createHandoff` input in bridge.ts (supports v1 and `osi-handoff-v2` provenance fields).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateHandoffInput {
@@ -233,9 +244,25 @@ pub struct CreateHandoffInput {
     pub bytes_base64: String,
     #[serde(default)]
     pub metadata: Option<Value>,
+    #[serde(default)]
+    pub payload_contract: Option<String>,
+    #[serde(default)]
+    pub clean_sha256: Option<String>,
+    #[serde(default)]
+    pub source_uri: Option<String>,
+    #[serde(default)]
+    pub source_rev: Option<String>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub recipe_sha256: Option<String>,
+    #[serde(default)]
+    pub raw_input_sha256s: Option<Vec<String>>,
+    #[serde(default)]
+    pub attached_files: Option<Vec<HandoffAttachedFile>>,
 }
 
-/// `HandoffPayload` in bridge.ts (plus `sizeBytes` and, once read, `consumedAtIso`).
+/// `HandoffPayload` in bridge.ts (plus `sizeBytes`, `consumedAtIso`, and `osi-handoff-v2` provenance).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandoffPayload {
@@ -252,6 +279,26 @@ pub struct HandoffPayload {
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consumed_at_iso: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_contract: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clean_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_rev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_input_sha256s: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_files: Option<Vec<HandoffAttachedFile>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

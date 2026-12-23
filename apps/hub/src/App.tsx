@@ -15,6 +15,9 @@ import { StudioCard } from './components/StudioCard';
 import { VaultBrowser } from './components/VaultBrowser';
 import { createHubPlatform, type HubPlatform, type OpenFileEvent } from './lib/platform';
 import {
+  batchManifestRelativeName,
+  buildBatchRefsManifest,
+  createBatchRunId,
   defaultNavigate,
   openStudio,
   routeFileToStudio,
@@ -239,6 +242,36 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
     }
   }, [handleImported, platform, showNotice, studios]);
 
+  const openBatch = useCallback(
+    async (items: readonly ImportItem[], studio: StudioEntry) => {
+      const runId = createBatchRunId();
+      const manifest = buildBatchRefsManifest(
+        runId,
+        studio.slug,
+        items.map((item) => item.file),
+      );
+      if (platform.vaultWriteBytes) {
+        try {
+          const json = JSON.stringify(manifest, null, 2);
+          const bytes = new TextEncoder().encode(json);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]!);
+          await platform.vaultWriteBytes('handoff', batchManifestRelativeName(runId), btoa(bin));
+        } catch {
+          showNotice({
+            tone: 'error',
+            title: 'Couldn’t save batch manifest',
+            body: 'Could not write osi-refs.json to the Vault for this batch.',
+          });
+          return;
+        }
+      }
+      setImportItems(null);
+      launch(studio.slug, { runId });
+    },
+    [launch, platform, showNotice],
+  );
+
   const openHandoff = useCallback((h: HandoffPayload) => launch(h.toStudio, { handoffId: h.handoffId }), [launch]);
   const openVaultFile = useCallback(
     (view: VaultFileView) => {
@@ -391,6 +424,9 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           onOpen={(item, studio) => {
             setImportItems(null);
             launch(studio.slug, { filePath: item.file.path });
+          }}
+          onOpenBatch={(items, studio) => {
+            void openBatch(items, studio);
           }}
         />
       )}
