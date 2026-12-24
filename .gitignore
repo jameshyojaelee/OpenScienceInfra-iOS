@@ -8,6 +8,7 @@ apps/hub/src/generated/
 src-tauri/generated/
 src-tauri/gen/
 .DS_Store
+.osi-keys/
 *.ipa
 *.xcarchive
 *.mobileprovision
