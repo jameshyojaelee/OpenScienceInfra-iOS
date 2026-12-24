@@ -190,7 +190,7 @@ test('M2.3: public/registry.json conforms to registry.v2 structure and sw.js v5 
   assert.equal(sigcurve.platforms['web-github-pages'].url, 'https://jameshyojaelee.github.io/SigCurve/');
 
   const sw = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/sw.js'), 'utf8');
-  assert.ok(sw.includes("const CACHE_NAME = 'osi-pwa-v6';"));
+  assert.ok(sw.includes("const CACHE_NAME = 'osi-pwa-v7';"));
   assert.ok(sw.includes("'/registry.json'"));
   assert.ok(sw.includes("https://bundles.openscienceinfra.com"));
 
