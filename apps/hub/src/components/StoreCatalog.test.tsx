@@ -256,4 +256,43 @@ describe('StoreCatalog on a native desktop host', () => {
     expect(screen.queryByTestId('store-install-sigcurve')).toBeNull();
     expect(screen.getByTestId('store-desktop-link-sigcurve')).toBeTruthy();
   });
+
+  it('opens bundled studios and Auto-UI tools directly on Desktop without requiring a signed registry', async () => {
+    const invoke = attachHost({
+      store_list_installed: () => ({ apps: [], broken: [] }),
+      store_preview_permission_diff: () => {
+        throw refusal('NOT_FOUND', 'Signed registry.v2.json or trusted_keys.json not configured');
+      },
+    });
+    const onLaunchBundle = vi.fn();
+    const onOpenAutoUi = vi.fn();
+
+    render(
+      <StoreCatalog
+        nowIso="2026-12-23T12:00:00Z"
+        onLaunchBundle={onLaunchBundle}
+        onOpenAutoUi={onOpenAutoUi}
+      />,
+    );
+
+    const openPstash = await screen.findByTestId('store-launch-desktop-pstash');
+    expect(screen.getByTestId('store-bundled-status-pstash').textContent).toContain('Bundled');
+    expect(screen.queryByTestId('store-install-pstash')).toBeNull();
+
+    fireEvent.click(openPstash);
+    expect(onLaunchBundle).toHaveBeenCalledTimes(1);
+    expect(onLaunchBundle.mock.calls[0]?.[0]?.id).toBe('pstash');
+    expect(calls(invoke, 'store_preview_permission_diff')).toEqual([]);
+
+    fireEvent.click(screen.getByTestId('store-open-autoui-lab-skills'));
+    expect(onOpenAutoUi).toHaveBeenCalledTimes(1);
+    expect(onOpenAutoUi.mock.calls[0]?.[0]?.id).toBe('lab-skills');
+
+    // Non-bundled desktop sidecar still offers Install and surfaces a clear message if no signed registry is set up.
+    fireEvent.click(screen.getByTestId('store-install-rdkit-sidecar'));
+    const alert = await screen.findByTestId('store-security-alert');
+    expect(alert.dataset.errorCode).toBe('NOT_FOUND');
+    expect(alert.textContent).toContain('requires a signed registry');
+    expect(alert.textContent).toContain('Bundled studios open directly offline');
+  });
 });

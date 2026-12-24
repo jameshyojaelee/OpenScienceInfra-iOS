@@ -218,7 +218,18 @@ export function StoreCatalog({
       await work();
     } catch (err) {
       if (isOsiStoreError(err)) {
-        setActionAlert({ code: err.code, title: `${failedTitle} (${err.code})`, message: err.message });
+        const unconfiguredRegistry =
+          err.code === 'NOT_FOUND' && /registry\.v2\.json|trusted_keys\.json/i.test(err.message);
+        setActionAlert(
+          unconfiguredRegistry
+            ? {
+                code: err.code,
+                title: `${getAppDisplayName(app)} requires a signed registry`,
+                message:
+                  'Dynamic package installs need ~/.osi/registry.v2.json and trusted_keys.json. Bundled studios open directly offline.',
+              }
+            : { code: err.code, title: `${failedTitle} (${err.code})`, message: err.message },
+        );
       } else {
         setActionAlert({
           code: 'STORE_ERROR',
@@ -287,7 +298,7 @@ export function StoreCatalog({
           </h1>
           <p className="mt-1.5 text-[14px] text-muted">
             {mode === 'desktop'
-              ? 'Verified local installs across studios, sidecars, and CLI tools.'
+              ? 'Bundled studios open offline. Add sidecars and tools from a signed registry.'
               : 'Run web studios directly, or install signed packages in Desktop.'}
           </p>
         </div>
@@ -410,6 +421,8 @@ export function StoreCatalog({
           const accent = matchedStudio?.accentHex ?? app.accentHex ?? '#60a5fa';
           const resolution = resolveStudioBundleUrl(app, { registry, r2Reachable });
           const hasAutoUi = lane === 'tier-2' || AUTO_UI_PACKS.some((p) => p.id === app.id);
+          const canOpenBundledDesktop = Boolean(mode === 'desktop' && matchedStudio?.bundled && onLaunchBundle);
+          const canOpenDesktopAutoUi = Boolean(mode === 'desktop' && hasAutoUi && onOpenAutoUi);
 
           return (
             <article
@@ -465,6 +478,11 @@ export function StoreCatalog({
                     <span style={{ color: accent }}>{app.discipline}</span>
                     <span className="text-white/20">·</span>
                     <span className="text-muted">{LANE_LABEL[lane]}</span>
+                    {canOpenBundledDesktop && !installed && (
+                      <span data-testid={`store-bundled-status-${app.id}`} className="text-emerald-300">
+                        · Bundled
+                      </span>
+                    )}
                     {receipt && (
                       <span data-testid={`store-sha-status-${app.id}`} className="text-emerald-300">
                         · Verified
@@ -480,47 +498,96 @@ export function StoreCatalog({
               {/* Clean Actions (1–2 real actions only) */}
               <div className="mt-auto flex items-center gap-2 pt-5">
                 {mode === 'desktop' ? (
-                  <>
+                  canOpenBundledDesktop && onLaunchBundle ? (
+                    <>
+                      <button
+                        type="button"
+                        data-testid={`store-launch-desktop-${app.id}`}
+                        disabled={busyAppId !== null}
+                        onClick={() => onLaunchBundle(app, resolution.url)}
+                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09] disabled:opacity-50"
+                      >
+                        <span>Open</span>
+                        <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
+                      </button>
+                      {installed && installed.version !== app.version && (
+                        <button
+                          type="button"
+                          data-testid={`store-install-${app.id}`}
+                          disabled={busyAppId !== null}
+                          onClick={() => void handleDesktopInstall(app)}
+                          className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white px-3 text-[12.5px] font-semibold text-obsidian disabled:opacity-50"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          {busy ? 'Updating…' : `v${app.version}`}
+                        </button>
+                      )}
+                      {installed?.previousVersion && (
+                        <button
+                          type="button"
+                          data-testid={`store-rollback-${app.id}`}
+                          disabled={busyAppId !== null}
+                          onClick={() => void handleDesktopRollback(app)}
+                          className="press-scale inline-flex min-h-10 items-center gap-1 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-subtle hover:text-white disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          v{installed.previousVersion}
+                        </button>
+                      )}
+                    </>
+                  ) : canOpenDesktopAutoUi ? (
                     <button
                       type="button"
-                      data-testid={`store-install-${app.id}`}
-                      disabled={busyAppId !== null}
-                      onClick={() => void handleDesktopInstall(app)}
-                      className="press-scale inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 text-[13px] font-semibold text-obsidian disabled:opacity-50"
+                      data-testid={`store-open-autoui-${app.id}`}
+                      onClick={() => handleOpenAutoUi(app)}
+                      className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09]"
                     >
-                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                      {busy
-                        ? 'Installing…'
-                        : installed && installed.version !== app.version
-                          ? `Update to v${app.version}`
-                          : installed
-                            ? 'Reinstall'
-                            : 'Install'}
+                      <span>Open Tool</span>
+                      <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
                     </button>
-                    {installed?.previousVersion && (
+                  ) : (
+                    <>
                       <button
                         type="button"
-                        data-testid={`store-rollback-${app.id}`}
+                        data-testid={`store-install-${app.id}`}
                         disabled={busyAppId !== null}
-                        onClick={() => void handleDesktopRollback(app)}
-                        className="press-scale inline-flex min-h-10 items-center gap-1 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-subtle hover:text-white disabled:opacity-50"
+                        onClick={() => void handleDesktopInstall(app)}
+                        className="press-scale inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 text-[13px] font-semibold text-obsidian disabled:opacity-50"
                       >
-                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                        v{installed.previousVersion}
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        {busy
+                          ? 'Installing…'
+                          : installed && installed.version !== app.version
+                            ? `Update to v${app.version}`
+                            : installed
+                              ? 'Reinstall'
+                              : 'Install'}
                       </button>
-                    )}
-                    {hasAutoUi && (
-                      <button
-                        type="button"
-                        data-testid={`store-open-autoui-${app.id}`}
-                        onClick={() => handleOpenAutoUi(app)}
-                        className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink hover:border-white/25 hover:text-white"
-                      >
-                        <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-                        Open
-                      </button>
-                    )}
-                  </>
+                      {installed?.previousVersion && (
+                        <button
+                          type="button"
+                          data-testid={`store-rollback-${app.id}`}
+                          disabled={busyAppId !== null}
+                          onClick={() => void handleDesktopRollback(app)}
+                          className="press-scale inline-flex min-h-10 items-center gap-1 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-subtle hover:text-white disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          v{installed.previousVersion}
+                        </button>
+                      )}
+                      {hasAutoUi && (
+                        <button
+                          type="button"
+                          data-testid={`store-open-autoui-${app.id}`}
+                          onClick={() => handleOpenAutoUi(app)}
+                          className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink hover:border-white/25 hover:text-white"
+                        >
+                          <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                          Open
+                        </button>
+                      )}
+                    </>
+                  )
                 ) : (
                   <>
                     {lane === 'tier-0' && onLaunchBundle ? (
