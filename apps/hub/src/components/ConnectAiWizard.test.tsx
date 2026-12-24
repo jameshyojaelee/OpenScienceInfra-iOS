@@ -27,13 +27,11 @@ beforeEach(() => {
 describe('ConnectAiWizard', () => {
   it('always shows the privacy banner and tier', async () => {
     render(<ConnectAiWizard />);
-    const text = 'Stays here: raw files. Sent to AI: results & plots you approve';
     for (const id of [null, 'ai-claude-desktop', 'ai-agent', 'ai-browser']) {
       if (id) await click(id);
-      expect(screen.getByTestId('privacy-banner').textContent).toContain(text);
+      expect(screen.getByTestId('privacy-banner').textContent).toContain('Raw files stay on device');
       expect(screen.getByTestId('privacy-pill').textContent).toBe('summary_only');
     }
-    expect(screen.getByText('Which AI? Where?')).toBeTruthy();
   });
 
   it('installs or downloads the bundle, or gives the command when neither is possible', async () => {

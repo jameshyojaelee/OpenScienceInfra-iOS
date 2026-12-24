@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HandoffPayload, PickedFile } from '@osi/mobile-kit';
-import { Cpu, Home, Inbox, Plug, Sparkles, Store, X } from 'lucide-react';
+import { Inbox, Plug, X } from 'lucide-react';
 import { AutoUiRenderer, type AutoUiRunResult } from './components/AutoUiRenderer';
 import { ConnectAiWizard } from './components/ConnectAiWizard';
 import { ContactSheetQc } from './components/ContactSheetQc';
@@ -40,7 +40,6 @@ import {
   type Navigate,
 } from './lib/routing';
 import {
-  SAMPLE_RECENT_RUNS,
   makeFlag,
   needsScale,
   seedFrom,
@@ -188,10 +187,8 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
   const [notice, setNotice] = useState<Notice | null>(null);
   const noticeSeq = useRef(0);
 
-  // Phase 2 Wet-Lab Hub state: Runs, Contact Sheet QC, Connect AI Wizard, Recipe/Share Drawer, Auto-UI
-  const [runs, setRuns] = useState<HubRun[]>(() =>
-    platform.mode === 'preview' ? [...SAMPLE_RECENT_RUNS] : [],
-  );
+  // Phase 2 Wet-Lab Hub state: start clean (no fake example runs cluttering first load)
+  const [runs, setRuns] = useState<HubRun[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [recipeRunId, setRecipeRunId] = useState<string | null>(null);
   const [connectAiOpen, setConnectAiOpen] = useState(false);
@@ -209,7 +206,6 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
 
   const visibleStudios = useMemo(() => filterStudios(studios, filter), [studios, filter]);
   const counts = useMemo(() => countByDiscipline(studios), [studios]);
-  const bundledCount = useMemo(() => studios.filter((s) => s.bundled).length, [studios]);
   const extensions = useMemo(() => allSupportedExtensions(studios), [studios]);
   const vaultGroups = useMemo(() => groupVaultFiles(vaultFiles, studios), [vaultFiles, studios]);
 
@@ -569,46 +565,43 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
         style={{ background: DISCIPLINE_AURA[filter] }}
       />
 
-      <header className="hub-safe-top hub-safe-x sticky top-0 z-30 border-b border-white/[0.06] bg-obsidian/80 pb-3 backdrop-blur-xl">
+      <header className="hub-safe-top hub-safe-x sticky top-0 z-30 border-b border-white/[0.06] bg-obsidian/85 pb-3 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-5">
             <Wordmark />
-            <nav aria-label="Workspace navigation" className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] p-1">
+            <nav aria-label="Workspace navigation" className="flex items-center gap-0.5 rounded-full border border-white/[0.08] bg-white/[0.025] p-1">
               <button
                 type="button"
                 data-testid="nav-home"
                 aria-current={view === 'home' ? 'page' : undefined}
                 onClick={() => setView('home')}
-                className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition ${
-                  view === 'home' ? 'bg-white text-obsidian' : 'text-subtle hover:text-white'
+                className={`inline-flex min-h-8 items-center rounded-full px-3.5 text-[12.5px] font-medium transition ${
+                  view === 'home' ? 'bg-white text-obsidian font-semibold' : 'text-muted hover:text-white'
                 }`}
               >
-                <Home className="h-3.5 w-3.5" aria-hidden="true" />
-                Home
+                Studios
               </button>
               <button
                 type="button"
                 data-testid="nav-store"
                 aria-current={view === 'store' ? 'page' : undefined}
                 onClick={() => setView('store')}
-                className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition ${
-                  view === 'store' ? 'bg-white text-obsidian' : 'text-subtle hover:text-white'
+                className={`inline-flex min-h-8 items-center rounded-full px-3.5 text-[12.5px] font-medium transition ${
+                  view === 'store' ? 'bg-white text-obsidian font-semibold' : 'text-muted hover:text-white'
                 }`}
               >
-                <Store className="h-3.5 w-3.5" aria-hidden="true" />
-                Store
+                Catalog
               </button>
               <button
                 type="button"
                 data-testid="nav-autoui"
                 aria-current={view === 'autoui' ? 'page' : undefined}
                 onClick={() => setView('autoui')}
-                className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition ${
-                  view === 'autoui' ? 'bg-white text-obsidian' : 'text-subtle hover:text-white'
+                className={`inline-flex min-h-8 items-center rounded-full px-3.5 text-[12.5px] font-medium transition ${
+                  view === 'autoui' ? 'bg-white text-obsidian font-semibold' : 'text-muted hover:text-white'
                 }`}
               >
-                <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-                Auto-UI
+                Tools
               </button>
             </nav>
           </div>
@@ -617,7 +610,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
               type="button"
               data-testid="open-connect-ai"
               onClick={() => setConnectAiOpen(true)}
-              className="press-scale inline-flex h-11 items-center gap-1.5 rounded-full border border-sky-400/30 bg-sky-400/[0.08] px-3.5 text-[12.5px] font-semibold text-sky-200 hover:bg-sky-400/[0.15]"
+              className="press-scale inline-flex h-10 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 text-[12.5px] font-medium text-subtle hover:border-white/[0.2] hover:text-white"
             >
               <Plug className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Connect AI</span>
@@ -626,10 +619,10 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
               <a
                 href="#handoff-inbox"
                 aria-label={`${handoffs.length} pending handoffs`}
-                className="press-scale relative hidden h-11 w-11 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-subtle sm:inline-flex"
+                className="press-scale relative hidden h-10 w-10 items-center justify-center rounded-full border border-white/[0.1] bg-white/[0.03] text-subtle hover:text-white sm:inline-flex"
               >
                 <Inbox className="h-4 w-4" aria-hidden="true" />
-                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] rounded-full bg-sky-400 px-1 text-center font-mono text-[10px] leading-[18px] font-semibold text-obsidian">
+                <span className="absolute -top-0.5 -right-0.5 min-w-[18px] rounded-full bg-white px-1 text-center font-mono text-[10px] leading-[18px] font-semibold text-obsidian">
                   {handoffs.length}
                 </span>
               </a>
@@ -641,7 +634,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
         </div>
       </header>
 
-      <main className="hub-safe-x hub-safe-bottom relative mx-auto max-w-6xl pt-6 sm:pt-9">
+      <main className="hub-safe-x hub-safe-bottom relative mx-auto max-w-6xl pt-8 sm:pt-12">
         {view === 'contact-sheet' && activeRun ? (
           <ContactSheetQc
             run={activeRun}
@@ -668,43 +661,17 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           />
         ) : (
           <>
-            <section aria-labelledby="hub-title">
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted">
-                <span className="rounded-full border border-white/[0.09] bg-white/[0.03] px-2.5 py-1">
-                  {studios.length} studios
-                </span>
-                <span className="rounded-full border border-white/[0.09] bg-white/[0.03] px-2.5 py-1">
-                  {bundledCount} bundled
-                </span>
-                <span className="rounded-full border border-white/[0.09] bg-white/[0.03] px-2.5 py-1">
-                  {extensions.length} file types
-                </span>
-                {handoffs.length > 0 && (
-                  <a
-                    href="#handoff-inbox"
-                    className="inline-flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-400/[0.07] px-2.5 py-1 text-sky-200 sm:hidden"
-                  >
-                    <Inbox className="h-3 w-3" aria-hidden="true" />
-                    {handoffs.length} handoff{handoffs.length === 1 ? '' : 's'}
-                  </a>
-                )}
-                {platform.mode === 'preview' && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-400/25 bg-sky-400/[0.07] px-2.5 py-1 text-sky-200">
-                    <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    Browser preview · sample vault
-                  </span>
-                )}
-              </div>
-              <h1 id="hub-title" className="mt-4 text-[28px] leading-[1.08] font-bold tracking-[-0.035em] text-white sm:text-[40px]">
+            <section aria-labelledby="hub-title" className="max-w-2xl">
+              <h1 id="hub-title" className="text-[30px] leading-[1.06] font-bold tracking-[-0.04em] text-white sm:text-[42px]">
                 Every studio. One offline lab.
               </h1>
-              <p className="mt-2 max-w-xl text-[14.5px] leading-relaxed text-subtle sm:text-[15.5px]">
-                Drop mixed lab files for blinded QC, resume a run, or open a studio. Everything stays on this device.
+              <p className="mt-2.5 text-[14.5px] leading-relaxed text-muted sm:text-[15.5px]">
+                Local-first scientific instruments. Nothing leaves your device.
               </p>
               <PwaInstallBanner install={pwaInstall} onPress={() => platform.haptic('selection')} />
             </section>
 
-            <div className="mt-6">
+            <div className="mt-7">
               <DropZoneHome
                 recentRuns={runs}
                 onStartRuns={handleStartRuns}
@@ -715,7 +682,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
               />
             </div>
 
-            <div className="mt-10 flex items-center justify-between gap-3">
+            <div className="mt-9 flex items-center justify-between gap-3">
               <DisciplineTabs
                 value={filter}
                 counts={counts}
@@ -731,13 +698,13 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
                 <StudioCard key={studio.slug} studio={studio} index={i} onLaunch={(s) => launch(s.slug)} />
               ))}
               {visibleStudios.length === 0 && (
-                <p className="col-span-full rounded-2xl border border-dashed border-white/[0.1] px-4 py-10 text-center text-sm text-muted">
+                <p className="col-span-full rounded-2xl border border-dashed border-white/[0.08] px-4 py-10 text-center text-sm text-muted">
                   No studios in this discipline yet.
                 </p>
               )}
             </section>
 
-            <div className="hub-panels mt-8">
+            <div className="hub-panels mt-10">
               <HandoffInbox
                 handoffs={handoffs}
                 state={handoffState}
@@ -756,9 +723,9 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           </>
         )}
 
-        <footer className="mt-10 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-5 font-mono text-[10.5px] text-muted">
+        <footer className="mt-14 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-6 font-mono text-[11px] text-muted">
           <span>openscienceinfra.com · MIT</span>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-4">
             {pwaInstall.canShowInstall && (
               <button
                 type="button"
@@ -766,17 +733,17 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
                   platform.haptic('selection');
                   pwaInstall.openSheet();
                 }}
-                className="text-sky-300 underline-offset-4 hover:text-sky-200 hover:underline"
+                className="text-subtle underline-offset-4 hover:text-white hover:underline"
               >
-                Save to Home Screen
+                Install App
               </button>
             )}
             <span>
               {platform.mode === 'native'
                 ? typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-                  ? 'Native iOS/Desktop host'
-                  : 'Offline Web App · app.openscienceinfra.com'
-                : 'Browser preview'}
+                  ? 'Desktop · Offline'
+                  : 'Web · Offline'
+                : 'Offline'}
             </span>
           </div>
         </footer>

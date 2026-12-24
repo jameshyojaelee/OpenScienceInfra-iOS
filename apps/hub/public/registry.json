@@ -19,7 +19,7 @@
       "discipline": "analysis",
       "engineOwner": "SigCurve",
       "runtime": "web-wasm",
-      "description": "Zero-Rust Tier-0 biostatistics, 43 curve models, nonlinear regression & publication graphing.",
+      "description": "Biostatistics, 43 curve models, nonlinear regression, and publication graphing.",
       "tags": ["tier-0", "zero-rust", "biostatistics", "curve-fitting", "prism"],
       "minHostVersion": "0.1.0",
       "platforms": {
@@ -81,7 +81,7 @@
       "discipline": "biology",
       "engineOwner": "FlowCyto",
       "runtime": "web-wasm",
-      "description": "Conventional flow, 64-detector spectral unmixing & CyTOF cytometry gating in WebAssembly.",
+      "description": "Flow, 64-detector spectral unmixing, and CyTOF cytometry gating.",
       "tags": ["tier-0", "cytometry", "fcs", "spectral", "gating"],
       "minHostVersion": "0.1.0",
       "platforms": {
@@ -112,7 +112,7 @@
       "discipline": "biology",
       "engineOwner": "Pixelogy",
       "runtime": "web-wasm",
-      "description": "Bio-imaging, 3D confocal, blots, gels & calibrated spatial ROI analysis (canonical um_per_px).",
+      "description": "Bio-imaging, 3D confocal, blots, gels, and calibrated spatial ROI analysis.",
       "tags": ["tier-0", "imaging", "microscopy", "gels", "blots"],
       "minHostVersion": "0.1.0",
       "platforms": {
@@ -205,7 +205,7 @@
       "discipline": "biology",
       "engineOwner": "CytoCount",
       "runtime": "web-wasm",
-      "description": "External/reference on-device brightfield and fluorescence cell counting studio.",
+      "description": "On-device brightfield and fluorescence cell counting.",
       "tags": ["tier-0", "external-reference", "cell-counting", "viability"],
       "minHostVersion": "0.1.0",
       "platforms": {
@@ -236,7 +236,7 @@
       "discipline": "chemistry",
       "engineOwner": "BondSmith",
       "runtime": "native-sidecar",
-      "description": "Native C++/Rust RDKit conformer, substructure & 1D NMR sidecar for OSI Desktop.",
+      "description": "Native RDKit conformer, substructure, and 1D NMR engine for Desktop.",
       "tags": ["tier-1", "native-sidecar", "chemistry", "rdkit", "desktop"],
       "minHostVersion": "0.2.0",
       "platforms": {
@@ -267,7 +267,7 @@
       "discipline": "analysis",
       "engineOwner": "lab-skills",
       "runtime": "uv-python",
-      "description": "Reproducible wet-lab Python CLI pack (qPCR, gel quantification, TapeStation QC, cell counting) via Lane 3 Auto-UI.",
+      "description": "Wet-lab analysis tools for qPCR, gel quantification, TapeStation QC, and cell counts.",
       "tags": ["tier-2", "uv-python", "auto-ui", "qpcr", "gel-quant", "tapestation"],
       "minHostVersion": "0.2.0",
       "platforms": {

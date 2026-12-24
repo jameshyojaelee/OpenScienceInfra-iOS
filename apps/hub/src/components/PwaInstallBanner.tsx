@@ -228,7 +228,7 @@ export function HeaderInstallButton({ install, onPress }: HeaderInstallButtonPro
       type="button"
       onClick={handleClick}
       aria-label="Save OSI Lab to Home Screen"
-      className="press-scale hidden min-h-11 items-center gap-1.5 rounded-full border border-sky-400/35 bg-sky-400/[0.12] px-3 text-[13px] font-medium text-sky-200 hover:bg-sky-400/[0.2] sm:inline-flex"
+      className="press-scale hidden h-10 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 text-[12.5px] font-medium text-subtle hover:border-white/[0.2] hover:text-white sm:inline-flex"
     >
       <Download className="h-3.5 w-3.5" aria-hidden="true" />
       <span>{install.hasNativePrompt ? 'Install App' : 'Save App'}</span>

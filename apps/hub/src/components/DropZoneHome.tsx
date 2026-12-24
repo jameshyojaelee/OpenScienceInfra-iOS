@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
-import { ArrowRight, FileText, FlaskConical, FolderOpen, LayoutGrid, Lock, ScrollText, Upload } from 'lucide-react';
+import { ArrowRight, FileText, FolderOpen, Lock, ScrollText, Upload } from 'lucide-react';
 import {
   HEADER_BYTES,
   PICTURE_OPTIONS,
@@ -16,8 +16,7 @@ import {
   type PictureKind,
   type StudyState,
 } from '../lib/runs';
-import { STARTER_PACKS, type StarterPack } from '../lib/starterPacks';
-import { hexToRgba } from '../lib/studios';
+import type { StarterPack } from '../lib/starterPacks';
 
 export interface DropZoneHomeProps {
   /** Pass `SAMPLE_RECENT_RUNS` in preview or demo mode only. */
@@ -128,48 +127,12 @@ function RecentRun({ run, onOpenContactSheet, onOpenRecipe }: { run: HubRun } & 
   );
 }
 
-function PackCard({ pack, onOpen }: { pack: StarterPack; onOpen: (pack: StarterPack) => void }) {
-  return (
-    <button
-      type="button"
-      data-testid={`starter-pack-${pack.id}`}
-      onClick={() => onOpen(pack)}
-      className="studio-card glass flex h-full w-full flex-col gap-3 rounded-2xl p-4 text-left"
-      style={{ boxShadow: `inset 3px 0 0 ${pack.accentHex}` }}
-    >
-      <span className="flex items-center justify-between gap-2">
-        <span className="text-[15px] font-semibold text-white">{pack.name}</span>
-        {pack.privacyTier === 'strict_offline' && (
-          <span className="inline-flex items-center gap-1 text-[11.5px] text-amber-200">
-            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-            Strictly offline
-          </span>
-        )}
-      </span>
-      <span className="flex flex-col gap-1 text-[13px] text-subtle">
-        {pack.tasks.map((task) => <span key={task}>{task}</span>)}
-      </span>
-      <span className="mt-auto flex flex-wrap gap-1.5">
-        {pack.apps.map((app, i) => (
-          <span key={app.slug} className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11.5px] text-ink" style={{ background: hexToRgba(pack.seriesHex[i]!, 0.2) }}>
-            <span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ background: pack.seriesHex[i] }} />
-            {app.name}
-            {app.external && <span className="text-muted">(separate app)</span>}
-          </span>
-        ))}
-      </span>
-    </button>
-  );
-}
-
-/** Home screen: drop files, resume a run, or start from a kind of lab. */
+/** Home drop strip: compact 1-row file drop + optional recent runs (zero redundant starter pack cards). */
 export function DropZoneHome({
   recentRuns,
   onStartRuns,
   onOpenContactSheet,
   onOpenRecipe,
-  onOpenPack,
-  onOpenStore,
   pickFiles,
   incomingFiles,
 }: DropZoneHomeProps) {
@@ -229,7 +192,7 @@ export function DropZoneHome({
   const studios = [...new Set(inspection?.files.flatMap((f) => (f.studioSlug ? [f.studioSlug] : [])))];
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-6">
       <section aria-labelledby={`${ids}-drop`}>
         <div
           data-testid="drop-zone-home"
@@ -243,31 +206,41 @@ export function DropZoneHome({
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
           }}
           onDrop={onDrop}
-          className={`glass rounded-[26px] border-2 border-dashed p-6 text-center transition-colors sm:p-10 ${dragging ? 'border-sky-300/70 bg-sky-300/[0.07]' : 'border-white/[0.14]'}`}
+          className={`glass flex flex-col items-start justify-between gap-3 rounded-2xl border border-dashed px-4 py-3.5 transition-colors sm:flex-row sm:items-center sm:px-5 ${
+            dragging ? 'border-white/50 bg-white/[0.06]' : 'border-white/[0.12]'
+          }`}
         >
-          <Upload className="mx-auto h-8 w-8 text-sky-300" aria-hidden="true" />
-          <h2 id={`${ids}-drop`} className="mt-3 text-[20px] font-semibold text-white">Drop your files here</h2>
-          <p className="mx-auto mt-1 max-w-xl text-[13.5px] text-muted">
-            Flow cytometry, microscopy, gels, plasmids, tables, or structures. Mixed folders are fine. Files stay on this computer.
-          </p>
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-subtle">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 id={`${ids}-drop`} className="text-[14px] font-medium text-white">
+                Drop files or folders
+              </h2>
+              <p className="text-[12px] text-muted">
+                Auto-routes .fcs, .tif, .svs, .gb, .sdf, .csv
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               data-testid="choose-files"
               onClick={() => (pickFiles ? void inspect(pickFiles()) : inputRef.current?.click())}
-              className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 text-[13.5px] font-semibold text-obsidian"
+              className="press-scale inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-white px-3.5 text-[12.5px] font-semibold text-obsidian"
             >
-              <FileText className="h-4 w-4" aria-hidden="true" />
-              Choose files
+              <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+              Files
             </button>
             {!pickFiles && (
               <button
                 type="button"
                 onClick={() => folderRef.current?.click()}
-                className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/[0.14] bg-white/[0.04] px-4 text-[13.5px] font-semibold text-ink"
+                className="press-scale inline-flex min-h-9 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 text-[12.5px] font-medium text-subtle hover:border-white/[0.22] hover:text-white"
               >
-                <FolderOpen className="h-4 w-4" aria-hidden="true" />
-                Choose folder
+                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                Folder
               </button>
             )}
           </div>
@@ -284,7 +257,6 @@ export function DropZoneHome({
               {...(i === 1 ? { webkitdirectory: '' } : {})}
               onChange={(e) => {
                 const files = [...(e.target.files ?? [])];
-                // Lets the same file be chosen twice in a row.
                 e.target.value = '';
                 void inspect(Promise.all(files.map((f) => describeFile(f))));
               }}
@@ -292,46 +264,46 @@ export function DropZoneHome({
           ))}
         </div>
 
-        {error && <p role="alert" className="mt-3 text-[13px] text-rose-300">{error}</p>}
+        {error && <p role="alert" className="mt-2.5 text-[12.5px] text-rose-300">{error}</p>}
 
         {inspection && (
-          <div data-testid="drop-breakdown" className="glass animate-rise mt-3 flex flex-col gap-4 rounded-2xl p-5">
+          <div data-testid="drop-breakdown" className="glass animate-rise mt-3 flex flex-col gap-4 rounded-2xl p-4 sm:p-5">
             <ul aria-label="Files found" className="flex flex-wrap gap-2">
               {inspection.groups.map((g) => (
-                <li key={g.kind} data-testid={`drop-group-${g.kind}`} className={`rounded-full border px-3 py-1 text-[12.5px] ${g.kind === 'unknown' ? 'border-white/[0.08] text-muted' : 'border-white/[0.14] text-ink'}`}>
+                <li key={g.kind} data-testid={`drop-group-${g.kind}`} className={`rounded-full border px-2.5 py-0.5 text-[12px] ${g.kind === 'unknown' ? 'border-white/[0.08] text-muted' : 'border-white/[0.14] text-ink'}`}>
                   {g.label}: {g.count}
                 </li>
               ))}
             </ul>
 
             {inspection.clinicalStrictOffline && (
-              <p role="status" data-testid="clinical-offline-notice" className="flex items-start gap-2 rounded-xl border border-amber-300/35 bg-amber-300/10 p-3 text-[13px] text-amber-100">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>Clinical slides found. Their run is strictly offline (strict_offline): nothing from it can be sent to an AI or a server.</span>
+              <p role="status" data-testid="clinical-offline-notice" className="flex items-start gap-2 rounded-xl border border-white/[0.12] bg-white/[0.04] p-3 text-[12.5px] text-subtle">
+                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                <span>Clinical slides detected — strict_offline enforced.</span>
               </p>
             )}
 
             {question && (
-              <fieldset data-testid="picture-question" className="rounded-xl border border-sky-300/30 bg-sky-300/[0.06] p-4">
-                <legend className="px-1 text-[14px] font-semibold text-white">{question.prompt}</legend>
-                <p className="text-[12.5px] text-muted">{question.fileCount} picture{question.fileCount === 1 ? '' : 's'}</p>
+              <fieldset data-testid="picture-question" className="rounded-xl border border-white/[0.12] bg-white/[0.03] p-4">
+                <legend className="px-1 text-[13.5px] font-semibold text-white">{question.prompt}</legend>
+                <p className="text-[12px] text-muted">{question.fileCount} image{question.fileCount === 1 ? '' : 's'}</p>
                 <div className="mt-3 grid gap-2 sm:grid-cols-2">
                   {PICTURE_OPTIONS.map((o) => (
-                    <button key={o.value} type="button" data-testid={`picture-${o.value}`} onClick={() => answer(o.value)} className="press-scale min-h-11 rounded-xl border border-white/[0.14] bg-white/[0.05] px-4 py-2 text-[13.5px] font-semibold text-white hover:border-sky-300/60">
+                    <button key={o.value} type="button" data-testid={`picture-${o.value}`} onClick={() => answer(o.value)} className="press-scale min-h-10 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3.5 py-2 text-[13px] font-medium text-white hover:border-white/30">
                       {o.label}
                     </button>
                   ))}
                 </div>
-                <label className="mt-3 flex min-h-11 items-center gap-2.5 text-[13px] text-subtle">
+                <label className="mt-2.5 flex min-h-9 items-center gap-2 text-[12.5px] text-muted">
                   <input type="checkbox" data-testid="remember-folder" checked={remember && question.folderKey !== null} disabled={question.folderKey === null} onChange={(e) => setRemember(e.target.checked)} />
-                  {question.folderKey === null ? 'Drop or choose the whole folder to remember this answer' : 'Remember for this folder'}
+                  {question.folderKey === null ? 'Choose a folder to remember' : 'Remember for this folder'}
                 </label>
               </fieldset>
             )}
 
-            {skipped > 0 && <p className="text-[12.5px] text-muted">{skipped} file{skipped === 1 ? '' : 's'} not recognised and left out.</p>}
+            {skipped > 0 && <p className="text-[12px] text-muted">{skipped} file{skipped === 1 ? '' : 's'} not recognised and left out.</p>}
             {studios.length > 1 && !question && (
-              <p className="text-[12.5px] text-muted">This makes {studios.length} runs, one each for {studios.map(studioName).join(', ')}.</p>
+              <p className="text-[12px] text-muted">Creates {studios.length} runs ({studios.map(studioName).join(', ')}).</p>
             )}
 
             <div className="flex flex-wrap gap-2">
@@ -340,12 +312,12 @@ export function DropZoneHome({
                 data-testid="start-run"
                 disabled={question !== null || usable === 0}
                 onClick={start}
-                className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 text-[13.5px] font-semibold text-obsidian disabled:opacity-45"
+                className="press-scale inline-flex min-h-10 items-center gap-2 rounded-xl bg-white px-4 text-[13px] font-semibold text-obsidian disabled:opacity-40"
               >
-                Start Run & Open Contact Sheet
+                Start Run
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
               </button>
-              <button type="button" onClick={() => setInspection(null)} className="press-scale min-h-11 rounded-xl px-3.5 text-[13px] text-muted hover:text-white">
+              <button type="button" onClick={() => setInspection(null)} className="press-scale min-h-10 rounded-xl px-3 text-[12.5px] text-muted hover:text-white">
                 Clear
               </button>
             </div>
@@ -355,32 +327,14 @@ export function DropZoneHome({
 
       {recentRuns.length > 0 && (
         <section aria-labelledby={`${ids}-continue`}>
-          <h2 id={`${ids}-continue`} className="text-[16px] font-semibold text-white">Continue</h2>
-          <ul className="no-scrollbar mt-3 flex snap-x gap-3 overflow-x-auto pb-1">
+          <h2 id={`${ids}-continue`} className="text-[14px] font-medium text-muted">Continue</h2>
+          <ul className="no-scrollbar mt-2.5 flex snap-x gap-3 overflow-x-auto pb-1">
             {recentRuns.map((run) => (
               <RecentRun key={run.runId} run={run} onOpenContactSheet={onOpenContactSheet} onOpenRecipe={onOpenRecipe} />
             ))}
           </ul>
         </section>
       )}
-
-      <section aria-labelledby={`${ids}-lab`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id={`${ids}-lab`} className="flex items-center gap-2 text-[16px] font-semibold text-white">
-            <FlaskConical className="h-4 w-4 text-sky-300" aria-hidden="true" />
-            Your Lab
-          </h2>
-          <button type="button" data-testid="browse-all-packs" onClick={onOpenStore} className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/[0.12] px-3.5 text-[13px] font-medium text-ink hover:border-white/25">
-            <LayoutGrid className="h-4 w-4" aria-hidden="true" />
-            Browse all studios & packs
-          </button>
-        </div>
-        <ul className="studio-grid mt-3">
-          {STARTER_PACKS.map((pack) => (
-            <li key={pack.id}><PackCard pack={pack} onOpen={onOpenPack} /></li>
-          ))}
-        </ul>
-      </section>
     </div>
   );
 }

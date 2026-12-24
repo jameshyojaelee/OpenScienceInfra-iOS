@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { FOLDER_PREF_PREFIX, SAMPLE_RECENT_RUNS, type DroppedFile } from '../lib/runs';
 import { DropZoneHome, type DropZoneHomeProps } from './DropZoneHome';
 
@@ -42,7 +42,7 @@ describe('DropZoneHome', () => {
     expect((await screen.findByTestId('drop-group-cytometry')).textContent).toBe('Flow cytometry: 2');
     expect(screen.getByTestId('drop-group-table').textContent).toBe('Tables: 1');
     expect(screen.getByText('1 file not recognised and left out.')).toBeTruthy();
-    expect(screen.getByText(/This makes 2 runs/)).toBeTruthy();
+    expect(screen.getByText(/Creates 2 runs/)).toBeTruthy();
     expect(screen.queryByTestId('clinical-offline-notice')).toBeNull();
     fireEvent.click(screen.getByTestId('start-run'));
     const runs = props.onStartRuns.mock.calls[0]![0];
@@ -140,14 +140,9 @@ describe('DropZoneHome', () => {
     expect(props.onOpenRecipe).toHaveBeenCalledWith(SAMPLE_RECENT_RUNS[2]);
   });
 
-  it('offers the five lab packs and the store', async () => {
-    const { props } = setup();
+  it('hides the Continue section when there are no runs', () => {
+    setup();
     expect(screen.queryByText('Continue')).toBeNull();
-    expect(screen.getAllByTestId(/^starter-pack-/)).toHaveLength(5);
-    expect(screen.getByTestId('starter-pack-cell_biology').textContent).toContain('CytoCount(separate app)');
-    fireEvent.click(screen.getByTestId('starter-pack-medchem'));
-    expect(props.onOpenPack.mock.calls[0]![0].id).toBe('medchem');
-    fireEvent.click(screen.getByRole('button', { name: 'Browse all studios & packs' }));
-    await waitFor(() => expect(props.onOpenStore).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('drop-zone-home')).toBeTruthy();
   });
 });

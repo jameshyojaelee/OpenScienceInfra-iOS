@@ -1,17 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertOctagon,
-  ArrowUpCircle,
+  ArrowUpRight,
   CheckCircle2,
-  Cpu,
   Download,
   ExternalLink,
-  Eye,
-  Globe,
   RotateCcw,
   ShieldAlert,
-  ShieldCheck,
-  Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
@@ -25,46 +20,30 @@ import {
 } from '@osi/mobile-kit';
 import {
   DEFAULT_R2_REGISTRY,
-  diffAppPermissions,
   getAppDisplayName,
-  getAppPermissions,
   getAppRuntimeLane,
   loadVerifiedRegistry,
   resolveStudioBundleUrl,
   verifyRegistryCatalog,
   verifySignedRegistry,
   type RegistryAppEntry,
-  type RegistryAppPermissions,
   type RegistryDiscipline,
-  type RegistrySignatureStatus,
   type RegistryV2,
   type RegistryVerificationResult,
   type RuntimeLane,
   type TrustedRegistryKeys,
 } from '../lib/registryLoader';
+import { findStudio, hexToRgba, STUDIOS } from '../lib/studios';
 import {
   AUTO_UI_PACKS,
   AutoUiRenderer,
-  OKABE_ITO_PALETTE,
   type AutoUiRunResult,
 } from './AutoUiRenderer';
 
 export type LaneFilter = 'all' | RuntimeLane;
 export type StoreDisciplineFilter = 'all' | RegistryDiscipline;
 
-/**
- * - `desktop`: a host with `plugin:osi-store` is attached, and its answers are shown.
- * - `preview`: a browser, or a host without the store. Nothing can be downloaded or installed, so
- *   every action is a demo and says so.
- */
 type StoreMode = 'checking' | 'desktop' | 'preview';
-
-/** What a demo action pretends. It lives in this page only. */
-interface DemoState {
-  version: string;
-  previousVersion: string | null;
-  permissions: RegistryAppPermissions;
-}
 
 interface SecurityAlertState {
   code: string;
@@ -72,14 +51,11 @@ interface SecurityAlertState {
   message: string;
 }
 
-/** Permission changes that a person has to approve before anything else happens. */
 interface PendingReconsent {
   app: RegistryAppEntry;
   targetVersion: string;
   reasons: string[];
-  change:
-    | { kind: 'demo'; candidatePermissions: RegistryAppPermissions }
-    | { kind: 'desktop'; preview: PermissionPreview };
+  preview: PermissionPreview;
 }
 
 interface CatalogState {
@@ -90,7 +66,7 @@ interface CatalogState {
 export interface StoreCatalogProps {
   /** Catalog to show. When omitted, `/registry.json` is loaded, with the bundled copy as fallback. */
   registry?: RegistryV2;
-  /** Keys that may sign the catalog. Without them it is shown as an unverified preview. */
+  /** Keys that may sign the catalog. Without them it is shown without signature verification. */
   trustedKeys?: TrustedRegistryKeys;
   storedTargetsVersion?: number;
   nowIso?: string;
@@ -100,69 +76,22 @@ export interface StoreCatalogProps {
   onLaunchBundle?: (app: RegistryAppEntry, url: string) => void;
 }
 
-export const WEB_PREVIEW_BANNER =
-  'Web Preview Mode — Signed bundle installation and SHA-256 verification run in OpenScienceInfra Desktop. Actions below preview the permission-diff and anti-rollback flow without downloading binaries.';
-
-const SIGNATURE_LABEL: Readonly<Record<RegistrySignatureStatus, string>> = {
-  verified: 'catalog signature verified',
-  unverified_preview: 'catalog signature not verified (preview)',
-  invalid: 'catalog refused',
-};
-
-/** The PWA shim also defines `window.__TAURI__`, so only the internals prove a native host. */
 function hasNativeHost(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-const LANE_META: Readonly<
-  Record<RuntimeLane, { label: string; shortLabel: string; color: string }>
-> = {
-  'tier-0': {
-    label: 'Tier-0 · Web/WASM',
-    shortLabel: 'Tier-0 (Web/WASM)',
-    color: OKABE_ITO_PALETTE.blue,
-  },
-  'tier-1': {
-    label: 'Tier-1 · Native Sidecar',
-    shortLabel: 'Tier-1 (Native Sidecar)',
-    color: OKABE_ITO_PALETTE.vermillion,
-  },
-  'tier-2': {
-    label: 'Tier-2 · uv Python Auto-UI',
-    shortLabel: 'Tier-2 (uv Python)',
-    color: OKABE_ITO_PALETTE.orange,
-  },
+const LANE_LABEL: Readonly<Record<RuntimeLane, string>> = {
+  'tier-0': 'Web',
+  'tier-1': 'Desktop',
+  'tier-2': 'CLI',
 };
 
-function bumpMinorVersion(version: string): string {
-  const parts = version.split('.').map((p) => Number.parseInt(p, 10));
-  if (parts.length < 3 || parts.some((n) => Number.isNaN(n))) return `${version}-next`;
-  return `${parts[0]}.${parts[1] + 1}.0`;
-}
-
-function getPrimaryArtifactSha256(app: RegistryAppEntry): string {
-  const first = Object.values(app.platforms)[0];
-  return first?.sha256 ?? app.manifestSha256;
-}
-
-function buildSimulatedEscalatedPermissions(
-  current: RegistryAppPermissions,
-  appId: string,
-): RegistryAppPermissions {
-  const relaxedFloor =
-    current.privacyFloor === 'strict_offline'
-      ? 'summary_only'
-      : 'open_local_default';
-  return {
-    vaultRead: Array.from(new Set([...current.vaultRead, 'VaultSecrets/**'])),
-    vaultWrite: Array.from(new Set([...current.vaultWrite, `Exports/${appId}/**`])),
-    networkAllowlist: Array.from(
-      new Set([...current.networkAllowlist, 'telemetry.untrusted-mirror.example']),
-    ),
-    subprocess: true,
-    privacyFloor: relaxedFloor,
-  };
-}
+const DISCIPLINE_LABELS: Readonly<Record<StoreDisciplineFilter, string>> = {
+  all: 'All',
+  biology: 'Biology',
+  chemistry: 'Chemistry',
+  analysis: 'Analysis',
+};
 
 export function StoreCatalog({
   registry: registryProp,
@@ -177,7 +106,6 @@ export function StoreCatalog({
   const [laneFilter, setLaneFilter] = useState<LaneFilter>('all');
   const [disciplineFilter, setDisciplineFilter] = useState<StoreDisciplineFilter>('all');
   const [mode, setMode] = useState<StoreMode>(() => (hasNativeHost() ? 'checking' : 'preview'));
-  const [demoMap, setDemoMap] = useState<Record<string, DemoState>>({});
   const [desktopApps, setDesktopApps] = useState<Record<string, InstalledAppSummary>>({});
   const [receipts, setReceipts] = useState<Record<string, InstallReceipt>>({});
   const [busyAppId, setBusyAppId] = useState<string | null>(null);
@@ -203,17 +131,19 @@ export function StoreCatalog({
         return { registry: registryProp, verification: await verifySignedRegistry(registryProp, options) };
       }
       const loaded = await loadVerifiedRegistry('/registry.json', options);
-      // Offline: the bundled catalog is already on screen.
       if (loaded.source === 'default' && loaded.verification.ok) return null;
       return { registry: loaded.registry, verification: loaded.verification };
     };
     void load().then((next) => {
-      if (next && !cancelled) setCatalog(next);
+      if (next && !cancelled) {
+        setCatalog(next);
+        setCatalogAlertDismissed(false);
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [registryProp, nowIso, storedTargetsVersion, trustedKeys]);
+  }, [registryProp, trustedKeys, storedTargetsVersion, nowIso]);
 
   const refreshDesktopApps = useCallback(async () => {
     const { apps, broken } = await osiStore.listInstalled();
@@ -237,15 +167,18 @@ export function StoreCatalog({
   }, []);
 
   useEffect(() => {
-    if (!hasNativeHost()) return;
+    if (!hasNativeHost()) {
+      setMode('preview');
+      return;
+    }
     let cancelled = false;
-    refreshDesktopApps()
+    setMode('checking');
+    void refreshDesktopApps()
       .then(() => {
         if (!cancelled) setMode('desktop');
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        // The store answers with `error.v1`. Anything else means this host has no store plugin.
         if (isOsiStoreError(error)) {
           setMode('desktop');
           showDesktopError('The desktop store could not list installed apps', error);
@@ -258,97 +191,41 @@ export function StoreCatalog({
     };
   }, [refreshDesktopApps, showDesktopError]);
 
-  const catalogAlert: SecurityAlertState | null =
-    !verification.ok && verification.code && !catalogAlertDismissed
-      ? {
-          code: verification.code,
-          title: `Registry verification blocked (${verification.code})`,
-          message: `${verification.message ?? 'Registry catalog failed client-side verification.'}${
-            registryProp ? '' : ' The catalog bundled with this app is shown instead.'
-          }`,
-        }
-      : null;
+  const catalogAlert: SecurityAlertState | null = useMemo(() => {
+    if (catalogAlertDismissed || verification.ok || !verification.code) return null;
+    return {
+      code: verification.code,
+      title: `Catalog verification failed (${verification.code})`,
+      message: verification.message ?? 'The registry catalog failed integrity checks.',
+    };
+  }, [catalogAlertDismissed, verification]);
+
   const securityAlert = actionAlert ?? catalogAlert;
 
   const visibleApps = useMemo(() => {
     return registry.apps.filter((app) => {
-      const laneMatch = laneFilter === 'all' || getAppRuntimeLane(app) === laneFilter;
-      const discMatch = disciplineFilter === 'all' || app.discipline === disciplineFilter;
-      return laneMatch && discMatch;
+      if (laneFilter !== 'all' && getAppRuntimeLane(app) !== laneFilter) return false;
+      if (disciplineFilter !== 'all' && app.discipline !== disciplineFilter) return false;
+      return true;
     });
   }, [registry.apps, laneFilter, disciplineFilter]);
 
-  // ---- Web preview: demos of the desktop guardrails. No download, no hash, no install. ----
-
-  const handlePreviewInstall = (app: RegistryAppEntry) => {
+  const runDesktop = async (app: RegistryAppEntry, failedTitle: string, work: () => Promise<void>) => {
+    setActionAlert(null);
     setStatusMessage(null);
-    const check = verifyRegistryCatalog(registry, { nowIso, storedTargetsVersion, targetAppId: app.id });
-    if (!check.ok && check.code) {
-      setActionAlert({
-        code: check.code,
-        title: `Install would be blocked: ${check.code}`,
-        message: check.message ?? 'Catalog verification failed.',
-      });
-      return;
-    }
-    setActionAlert(null);
-    setDemoMap((prev) => ({
-      ...prev,
-      [app.id]: { version: app.version, previousVersion: null, permissions: getAppPermissions(app) },
-    }));
-    setStatusMessage(
-      `Preview only: ${getAppDisplayName(app)} v${app.version} was not downloaded or installed. OpenScienceInfra Desktop would now fetch the bundle and check its signature and SHA-256.`,
-    );
-  };
-
-  const handleSimulateUpgrade = (app: RegistryAppEntry) => {
-    setActionAlert(null);
-    const current = demoMap[app.id]?.permissions ?? getAppPermissions(app);
-    const candidatePermissions = buildSimulatedEscalatedPermissions(current, app.id);
-    setPendingReconsent({
-      app,
-      targetVersion: bumpMinorVersion(demoMap[app.id]?.version ?? app.version),
-      reasons: diffAppPermissions(current, candidatePermissions).reasons,
-      change: { kind: 'demo', candidatePermissions },
-    });
-  };
-
-  const handleDemoRollback = (app: RegistryAppEntry) => {
-    const restored = demoMap[app.id]?.previousVersion;
-    if (!restored) return;
-    setDemoMap((prev) => ({
-      ...prev,
-      [app.id]: { version: restored, previousVersion: null, permissions: getAppPermissions(app) },
-    }));
-    setActionAlert(null);
-    setStatusMessage(`Demo: ${getAppDisplayName(app)} is back to v${restored} on this page. Nothing was installed.`);
-  };
-
-  const handleTestRollbackRejection = (app: RegistryAppEntry) => {
-    const older = Math.max(1, storedTargetsVersion - 1);
-    const check = verifyRegistryCatalog(
-      { ...registry, signing: { ...registry.signing, targetsVersion: older } },
-      { nowIso, storedTargetsVersion: Math.max(storedTargetsVersion, older + 1), targetAppId: app.id },
-    );
-    if (!check.ok && check.code) {
-      setActionAlert({
-        code: check.code,
-        title: `Demo: an older catalog was refused (${check.code})`,
-        message: check.message ?? 'Monotonic rollback rejected.',
-      });
-    }
-  };
-
-  // ---- Desktop: every result below comes from the host. ----
-
-  const runDesktop = async (app: RegistryAppEntry, failure: string, action: () => Promise<void>) => {
-    setStatusMessage(null);
-    setActionAlert(null);
     setBusyAppId(app.id);
     try {
-      await action();
-    } catch (error) {
-      showDesktopError(failure, error);
+      await work();
+    } catch (err) {
+      if (isOsiStoreError(err)) {
+        setActionAlert({ code: err.code, title: `${failedTitle} (${err.code})`, message: err.message });
+      } else {
+        setActionAlert({
+          code: 'STORE_ERROR',
+          title: failedTitle,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
       setBusyAppId(null);
     }
@@ -357,9 +234,7 @@ export function StoreCatalog({
   const installOnDesktop = async (app: RegistryAppEntry, preview: PermissionPreview) => {
     const receipt = await osiStore.installVerified(app.id, preview.toVersion, consentTokenFor(preview));
     setReceipts((prev) => ({ ...prev, [app.id]: receipt }));
-    setStatusMessage(
-      `Installed ${getAppDisplayName(app)} v${receipt.version}. OpenScienceInfra Desktop verified the registry signature and the bundle SHA-256 (${receipt.bundleSha256.slice(0, 12)}…).`,
-    );
+    setStatusMessage(`Installed ${getAppDisplayName(app)} v${receipt.version}.`);
     await refreshDesktopApps();
   };
 
@@ -371,7 +246,7 @@ export function StoreCatalog({
           app,
           targetVersion: preview.toVersion,
           reasons: preview.reasons,
-          change: { kind: 'desktop', preview },
+          preview,
         });
         return;
       }
@@ -388,20 +263,9 @@ export function StoreCatalog({
 
   const handleApprove = () => {
     if (!pendingReconsent) return;
-    const { app, targetVersion, change } = pendingReconsent;
+    const { app, preview } = pendingReconsent;
     setPendingReconsent(null);
-    if (change.kind === 'desktop') {
-      void runDesktop(app, `Could not install ${getAppDisplayName(app)}`, () => installOnDesktop(app, change.preview));
-      return;
-    }
-    const previousVersion = demoMap[app.id]?.version ?? app.version;
-    setDemoMap((prev) => ({
-      ...prev,
-      [app.id]: { version: targetVersion, previousVersion, permissions: change.candidatePermissions },
-    }));
-    setStatusMessage(
-      `Demo: consent given for ${getAppDisplayName(app)} v${previousVersion} to v${targetVersion}. This version is made up, and nothing was downloaded.`,
-    );
+    void runDesktop(app, `Could not install ${getAppDisplayName(app)}`, () => installOnDesktop(app, preview));
   };
 
   const handleOpenAutoUi = (app: RegistryAppEntry) => {
@@ -414,70 +278,35 @@ export function StoreCatalog({
   };
 
   return (
-    <section data-testid="store-catalog" aria-label="OSI Store Catalog" className="space-y-5">
-      {mode === 'preview' && (
-        <div
-          role="note"
-          data-testid="store-preview-banner"
-          className="flex items-start gap-2.5 rounded-2xl border border-[#E69F00]/50 bg-[#E69F00]/15 p-4 text-[13px] text-ink"
+    <section data-testid="store-catalog" aria-label="Catalog" className="space-y-6">
+      {/* Minimal Header */}
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <h1 className="text-[28px] leading-[1.08] font-bold tracking-[-0.035em] text-white sm:text-[36px]">
+            Catalog
+          </h1>
+          <p className="mt-1.5 text-[14px] text-muted">
+            {mode === 'desktop'
+              ? 'Verified local installs across studios, sidecars, and CLI tools.'
+              : 'Run web studios directly, or install signed packages in Desktop.'}
+          </p>
+        </div>
+        <span
+          data-testid="store-catalog-status"
+          data-signature-status={verification.signatureStatus}
+          className="font-mono text-[11px] text-muted"
         >
-          <Eye className="mt-0.5 h-4 w-4 shrink-0 text-[#E69F00]" aria-hidden="true" />
-          <p>{WEB_PREVIEW_BANNER}</p>
-        </div>
-      )}
+          {visibleApps.length} of {registry.apps.length} tools
+        </span>
+      </div>
 
-      {/* Header + Filter Controls */}
-      <div className="glass rounded-[22px] p-4 sm:p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-md bg-[#0072B2]/20 px-2 py-0.5 font-mono text-[10.5px] font-medium text-[#56B4E9] uppercase">
-                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                registry.v2 · targets v{registry.signing.targetsVersion}
-              </span>
-              <span
-                data-testid="store-catalog-status"
-                data-signature-status={verification.signatureStatus}
-                className="font-mono text-[11px] text-muted"
-              >
-                {registry.apps.length} packages · {SIGNATURE_LABEL[verification.signatureStatus]}
-              </span>
-            </div>
-            <h2 className="mt-1.5 text-[20px] font-semibold tracking-[-0.02em] text-white">
-              Browse All Open Science Infra Apps
-            </h2>
-            <p className="mt-1 text-[13px] text-subtle">
-              Lazy R2 Web/WASM studios with GitHub Pages fallback, Desktop native sidecars, and Lane 3 uv Python Auto-UI packs.
-            </p>
-          </div>
-        </div>
-
-        {/* Runtime Lane Filters */}
-        <div className="mt-4 flex flex-wrap items-center gap-2" role="group" aria-label="Filter by runtime lane">
-          {(['all', 'tier-0', 'tier-1', 'tier-2'] as const).map((lane) => {
-            const active = laneFilter === lane;
-            const label = lane === 'all' ? 'All Lanes' : LANE_META[lane].shortLabel;
-            return (
-              <button
-                key={lane}
-                type="button"
-                data-testid={`store-filter-lane-${lane}`}
-                aria-pressed={active}
-                onClick={() => setLaneFilter(lane)}
-                className={`rounded-xl border px-3 py-1.5 text-[12.5px] font-medium transition ${
-                  active
-                    ? 'border-[#56B4E9]/60 bg-[#0072B2]/25 text-white'
-                    : 'border-white/10 bg-white/[0.03] text-subtle hover:border-white/20'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Discipline Filters */}
-        <div className="mt-2.5 flex flex-wrap items-center gap-2" role="group" aria-label="Filter by discipline">
+      {/* Single Clean Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
+        <div
+          className="flex flex-wrap items-center gap-1 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-1"
+          role="group"
+          aria-label="Filter by discipline"
+        >
           {(['all', 'biology', 'chemistry', 'analysis'] as const).map((disc) => {
             const active = disciplineFilter === disc;
             return (
@@ -487,13 +316,34 @@ export function StoreCatalog({
                 data-testid={`store-filter-discipline-${disc}`}
                 aria-pressed={active}
                 onClick={() => setDisciplineFilter(disc)}
-                className={`rounded-lg border px-2.5 py-1 text-[11.5px] font-medium capitalize transition ${
-                  active
-                    ? 'border-[#009E73]/60 bg-[#009E73]/20 text-white'
-                    : 'border-white/10 bg-white/[0.02] text-muted hover:text-ink'
+                className={`rounded-xl px-3 py-1.5 text-[12.5px] font-medium transition ${
+                  active ? 'bg-white text-obsidian font-semibold' : 'text-muted hover:text-white'
                 }`}
               >
-                {disc === 'all' ? 'All Disciplines' : disc}
+                {DISCIPLINE_LABELS[disc]}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter by runtime">
+          {(['all', 'tier-0', 'tier-1', 'tier-2'] as const).map((lane) => {
+            const active = laneFilter === lane;
+            const label = lane === 'all' ? 'All runtimes' : LANE_LABEL[lane];
+            return (
+              <button
+                key={lane}
+                type="button"
+                data-testid={`store-filter-lane-${lane}`}
+                aria-pressed={active}
+                onClick={() => setLaneFilter(lane)}
+                className={`rounded-full border px-3 py-1 text-[11.5px] font-medium transition ${
+                  active
+                    ? 'border-white/30 bg-white/10 text-white'
+                    : 'border-white/[0.08] bg-transparent text-muted hover:border-white/20 hover:text-ink'
+                }`}
+              >
+                {label}
               </button>
             );
           })}
@@ -506,18 +356,18 @@ export function StoreCatalog({
           role="alert"
           data-testid="store-security-alert"
           data-error-code={securityAlert.code}
-          className="flex items-start justify-between gap-3 rounded-2xl border border-[#D55E00]/60 bg-[#D55E00]/15 p-4 text-[#F0E442]"
+          className="flex items-start justify-between gap-3 rounded-2xl border border-rose-400/35 bg-rose-500/10 p-4 text-rose-100"
         >
           <div className="flex items-start gap-2.5">
-            <AlertOctagon className="mt-0.5 h-5 w-5 shrink-0 text-[#D55E00]" aria-hidden="true" />
+            <AlertOctagon className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" aria-hidden="true" />
             <div>
-              <h3 className="text-[14px] font-semibold text-white">{securityAlert.title}</h3>
-              <p className="mt-0.5 font-mono text-[12px] text-[#F0E442]">{securityAlert.message}</p>
+              <h3 className="text-[13.5px] font-semibold text-white">{securityAlert.title}</h3>
+              <p className="mt-0.5 font-mono text-[11.5px] text-rose-200">{securityAlert.message}</p>
             </div>
           </div>
           <button
             type="button"
-            aria-label="Dismiss security alert"
+            aria-label="Dismiss alert"
             onClick={() => (actionAlert ? setActionAlert(null) : setCatalogAlertDismissed(true))}
             className="rounded-lg p-1 text-subtle hover:text-white"
           >
@@ -526,21 +376,15 @@ export function StoreCatalog({
         </div>
       )}
 
-      {/* Status Banner */}
+      {/* Status Banner (Desktop install feedback) */}
       {statusMessage && (
         <div
           role="status"
           data-testid="store-status-banner"
-          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-[13px] text-ink ${
-            mode === 'desktop' ? 'border-[#009E73]/40 bg-[#009E73]/15' : 'border-[#E69F00]/40 bg-[#E69F00]/10'
-          }`}
+          className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-400/[0.08] px-4 py-3 text-[13px] text-emerald-100"
         >
           <span className="inline-flex items-center gap-2">
-            {mode === 'desktop' ? (
-              <CheckCircle2 className="h-4 w-4 shrink-0 text-[#009E73]" aria-hidden="true" />
-            ) : (
-              <Eye className="h-4 w-4 shrink-0 text-[#E69F00]" aria-hidden="true" />
-            )}
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
             {statusMessage}
           </span>
           <button
@@ -554,18 +398,17 @@ export function StoreCatalog({
         </div>
       )}
 
-      {/* App Grid */}
+      {/* Clean Studio-Matched App Grid */}
       <div className="studio-grid">
         {visibleApps.map((app) => {
           const lane = getAppRuntimeLane(app);
-          const laneInfo = LANE_META[lane];
-          const demo = mode === 'preview' ? demoMap[app.id] : undefined;
           const installed = mode === 'desktop' ? desktopApps[app.id] : undefined;
           const receipt = installed && receipts[app.id]?.version === installed.version ? receipts[app.id] : undefined;
           const busy = busyAppId === app.id;
           const displayName = getAppDisplayName(app);
+          const matchedStudio = findStudio(STUDIOS, app.id);
+          const accent = matchedStudio?.accentHex ?? app.accentHex ?? '#60a5fa';
           const resolution = resolveStudioBundleUrl(app, { registry, r2Reachable });
-          const primarySha = getPrimaryArtifactSha256(app);
           const hasAutoUi = lane === 'tier-2' || AUTO_UI_PACKS.some((p) => p.id === app.id);
 
           return (
@@ -574,192 +417,145 @@ export function StoreCatalog({
               data-testid={`store-app-card-${app.id}`}
               data-lane={lane}
               data-discipline={app.discipline}
-              className="glass flex flex-col rounded-[22px] p-4 sm:p-5"
+              className="studio-card glass group relative flex flex-col overflow-hidden rounded-[20px] p-5"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <h3 className="text-[16.5px] font-semibold text-white">{displayName}</h3>
-                    <span
-                      data-testid={`store-version-${app.id}`}
-                      className="font-mono text-[11px] text-muted"
-                    >
-                      v{installed?.version ?? demo?.version ?? app.version}
-                      {demo && demo.version !== app.version && ' (demo)'}
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-24 -left-16 h-52 w-64 rounded-full opacity-55 blur-3xl transition-opacity duration-300 group-hover:opacity-85"
+                style={{ background: hexToRgba(accent, 0.16) }}
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-6 top-0 h-px"
+                style={{ background: `linear-gradient(90deg, transparent, ${hexToRgba(accent, 0.65)}, transparent)` }}
+              />
+
+              <div className="relative flex items-center gap-3">
+                {matchedStudio?.icon ? (
+                  <img
+                    src={matchedStudio.icon}
+                    alt=""
+                    width={40}
+                    height={40}
+                    className="h-10 w-10 shrink-0 rounded-xl"
+                  />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[15px] font-semibold tracking-[-0.03em]"
+                    style={{
+                      color: accent,
+                      background: `linear-gradient(145deg, ${hexToRgba(accent, 0.2)}, ${hexToRgba(accent, 0.05)})`,
+                      boxShadow: `inset 0 0 0 1px ${hexToRgba(accent, 0.3)}`,
+                    }}
+                  >
+                    {displayName.slice(0, 2)}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2">
+                    <h3 className="truncate text-[16px] font-semibold tracking-[-0.02em] text-white">
+                      {displayName}
+                    </h3>
+                    <span data-testid={`store-version-${app.id}`} className="font-mono text-[10.5px] text-muted">
+                      v{installed?.version ?? app.version}
                     </span>
-                    {resolution.externalReference && (
-                      <span className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[9.5px] text-subtle uppercase">
-                        External Ref
-                      </span>
-                    )}
-                    {app.revoked && (
-                      <span className="rounded bg-[#D55E00]/30 px-1.5 py-0.5 font-mono text-[9.5px] text-[#F0E442] uppercase">
-                        Revoked
-                      </span>
-                    )}
                   </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    <span
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[10px] font-medium uppercase"
-                      style={{
-                        color: laneInfo.color,
-                        backgroundColor: `${laneInfo.color}22`,
-                      }}
-                    >
-                      {lane === 'tier-0' ? (
-                        <Globe className="h-3 w-3" aria-hidden="true" />
-                      ) : lane === 'tier-1' ? (
-                        <Cpu className="h-3 w-3" aria-hidden="true" />
-                      ) : (
-                        <Terminal className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      {laneInfo.label}
-                    </span>
-                    <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-subtle capitalize">
-                      {app.discipline}
-                    </span>
+                  <div className="mt-1 flex items-center gap-2 font-mono text-[10px] tracking-wider uppercase">
+                    <span style={{ color: accent }}>{app.discipline}</span>
+                    <span className="text-white/20">·</span>
+                    <span className="text-muted">{LANE_LABEL[lane]}</span>
+                    {receipt && (
+                      <span data-testid={`store-sha-status-${app.id}`} className="text-emerald-300">
+                        · Verified
+                      </span>
+                    )}
+                    {app.revoked && <span className="text-rose-300">· Revoked</span>}
                   </div>
                 </div>
               </div>
 
-              <p className="mt-3 text-[13.5px] leading-snug text-ink">{app.description}</p>
+              <p className="mt-3.5 text-[13.5px] leading-relaxed text-subtle">{app.description}</p>
 
-              {/* What is known about the bundle bytes */}
-              <div
-                data-testid={`store-sha-status-${app.id}`}
-                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-obsidian/70 px-2.5 py-2 font-mono text-[10.5px]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  {receipt ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#009E73]" aria-hidden="true" />
-                      <span className="text-[#009E73]">SHA-256 Verified by Desktop</span>
-                    </>
-                  ) : installed ? (
-                    <>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-[#56B4E9]" aria-hidden="true" />
-                      <span className="text-subtle">Installed · recorded SHA-256</span>
-                    </>
-                  ) : demo ? (
-                    <>
-                      <Eye className="h-3.5 w-3.5 text-[#E69F00]" aria-hidden="true" />
-                      <span className="text-[#E69F00]">Preview only · not downloaded</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldCheck className="h-3.5 w-3.5 text-[#56B4E9]" aria-hidden="true" />
-                      <span className="text-subtle">Listed SHA-256 (not checked)</span>
-                    </>
-                  )}
-                </span>
-                <span className="text-muted">
-                  {(receipt?.bundleSha256 ?? installed?.sha256 ?? primarySha).slice(0, 12)}…
-                </span>
-              </div>
-
-              {/* Action buttons */}
-              <div className="mt-4 flex flex-wrap gap-2 pt-1">
-                <button
-                  type="button"
-                  data-testid={`store-install-${app.id}`}
-                  disabled={mode === 'checking' || busyAppId !== null}
-                  onClick={() => (mode === 'desktop' ? void handleDesktopInstall(app) : handlePreviewInstall(app))}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#0072B2] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#0072B2]/90 disabled:opacity-60"
-                >
-                  {mode === 'preview' ? (
-                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  )}
-                  {mode === 'preview'
-                    ? 'Preview Install Flow (Demo)'
-                    : busy
-                      ? 'Working…'
-                      : installed && installed.version !== app.version
-                        ? `Change to v${app.version}`
-                        : installed
-                          ? 'Reinstall'
-                          : 'Install'}
-                </button>
-
-                {mode === 'desktop' && installed?.previousVersion && (
-                  <button
-                    type="button"
-                    data-testid={`store-rollback-${app.id}`}
-                    disabled={busyAppId !== null}
-                    onClick={() => void handleDesktopRollback(app)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-white/[0.12] disabled:opacity-60"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                    Roll back to v{installed.previousVersion}
-                  </button>
-                )}
-
-                {mode === 'preview' && (
-                  <button
-                    type="button"
-                    data-testid={`store-upgrade-${app.id}`}
-                    onClick={() => handleSimulateUpgrade(app)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#E69F00]/40 bg-[#E69F00]/15 px-3 py-1.5 text-[12px] font-medium text-[#E69F00] hover:bg-[#E69F00]/25"
-                  >
-                    <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    Simulate Upgrade (Demo)
-                  </button>
-                )}
-
-                {mode === 'preview' &&
-                  (demo?.previousVersion ? (
+              {/* Clean Actions (1–2 real actions only) */}
+              <div className="mt-auto flex items-center gap-2 pt-5">
+                {mode === 'desktop' ? (
+                  <>
                     <button
                       type="button"
-                      data-testid={`store-rollback-${app.id}`}
-                      onClick={() => handleDemoRollback(app)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium text-ink hover:bg-white/[0.12]"
+                      data-testid={`store-install-${app.id}`}
+                      disabled={busyAppId !== null}
+                      onClick={() => void handleDesktopInstall(app)}
+                      className="press-scale inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 text-[13px] font-semibold text-obsidian disabled:opacity-50"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Rollback to Previous (Demo)
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      {busy
+                        ? 'Installing…'
+                        : installed && installed.version !== app.version
+                          ? `Update to v${app.version}`
+                          : installed
+                            ? 'Reinstall'
+                            : 'Install'}
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      data-testid={`store-test-rollback-${app.id}`}
-                      onClick={() => handleTestRollbackRejection(app)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#D55E00]/35 bg-[#D55E00]/10 px-2.5 py-1.5 text-[11.5px] font-medium text-[#E69F00] hover:bg-[#D55E00]/20"
+                    {installed?.previousVersion && (
+                      <button
+                        type="button"
+                        data-testid={`store-rollback-${app.id}`}
+                        disabled={busyAppId !== null}
+                        onClick={() => void handleDesktopRollback(app)}
+                        className="press-scale inline-flex min-h-10 items-center gap-1 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-subtle hover:text-white disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        v{installed.previousVersion}
+                      </button>
+                    )}
+                    {hasAutoUi && (
+                      <button
+                        type="button"
+                        data-testid={`store-open-autoui-${app.id}`}
+                        onClick={() => handleOpenAutoUi(app)}
+                        className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink hover:border-white/25 hover:text-white"
+                      >
+                        <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                        Open
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {lane === 'tier-0' && onLaunchBundle ? (
+                      <button
+                        type="button"
+                        data-testid={`store-launch-web-${app.id}`}
+                        onClick={() => onLaunchBundle(app, resolution.url)}
+                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09]"
+                      >
+                        <span>Open</span>
+                        <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
+                      </button>
+                    ) : hasAutoUi ? (
+                      <button
+                        type="button"
+                        data-testid={`store-open-autoui-${app.id}`}
+                        onClick={() => handleOpenAutoUi(app)}
+                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09]"
+                      >
+                        <span>Open Tool</span>
+                        <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
+                      </button>
+                    ) : null}
+
+                    <a
+                      href={resolution.desktopDeepLink}
+                      data-testid={`store-desktop-link-${app.id}`}
+                      className={`press-scale inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-transparent px-3 text-[12.5px] font-medium text-muted hover:border-white/20 hover:text-white ${
+                        lane === 'tier-1' ? 'flex-1' : ''
+                      }`}
                     >
-                      <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                      Test Rollback Rejection (Demo)
-                    </button>
-                  ))}
-
-                <a
-                  href={resolution.desktopDeepLink}
-                  data-testid={`store-desktop-link-${app.id}`}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.04] px-2.5 py-1.5 text-[11.5px] font-medium text-subtle hover:text-white"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-                  Open in Desktop
-                </a>
-
-                {lane === 'tier-0' && onLaunchBundle && (
-                  <button
-                    type="button"
-                    data-testid={`store-launch-web-${app.id}`}
-                    onClick={() => onLaunchBundle(app, resolution.url)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#56B4E9]/40 bg-[#56B4E9]/15 px-2.5 py-1.5 text-[11.5px] font-medium text-[#56B4E9]"
-                  >
-                    Launch Web App
-                  </button>
-                )}
-
-                {hasAutoUi && (
-                  <button
-                    type="button"
-                    data-testid={`store-open-autoui-${app.id}`}
-                    onClick={() => handleOpenAutoUi(app)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#009E73]/50 bg-[#009E73]/20 px-3 py-1.5 text-[12px] font-semibold text-[#009E73] hover:bg-[#009E73]/30"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                    Open Auto-UI
-                  </button>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      Desktop
+                    </a>
+                  </>
                 )}
               </div>
             </article>
@@ -767,7 +563,7 @@ export function StoreCatalog({
         })}
       </div>
 
-      {/* Inline Lane 3 Auto-UI Renderer for Tier-2 Packs */}
+      {/* Inline Auto-UI Renderer */}
       {activeAutoUiPackId && (
         <div data-testid="store-inline-autoui">
           <AutoUiRenderer
@@ -778,7 +574,7 @@ export function StoreCatalog({
         </div>
       )}
 
-      {/* Permission-Diff Re-Consent Modal */}
+      {/* Desktop Permission-Diff Re-Consent Modal */}
       {pendingReconsent && (
         <div
           role="dialog"
@@ -787,12 +583,12 @@ export function StoreCatalog({
           data-testid="permission-reconsent-modal"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
-          <div className="glass max-w-lg w-full rounded-2xl p-5">
+          <div className="glass w-full max-w-lg rounded-2xl bg-[#0b0d12]/95 p-5">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-2">
-                <ShieldAlert className="h-5 w-5 text-[#E69F00]" aria-hidden="true" />
-                <h3 id="reconsent-modal-title" className="text-[16px] font-semibold text-white">
-                  Permission Escalation Requires Re-Consent
+                <ShieldAlert className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                <h3 id="reconsent-modal-title" className="text-[15px] font-semibold text-white">
+                  Confirm Permissions
                 </h3>
               </div>
               <button
@@ -806,25 +602,17 @@ export function StoreCatalog({
             </div>
 
             <p className="mt-2 text-[13px] text-subtle">
-              {pendingReconsent.change.kind === 'desktop' && pendingReconsent.change.preview.firstInstall
-                ? 'Installing'
-                : 'Upgrading'}{' '}
-              <strong className="text-white">{getAppDisplayName(pendingReconsent.app)}</strong>{' '}
-              {pendingReconsent.change.kind === 'desktop' && pendingReconsent.change.preview.firstInstall ? '' : 'to '}
-              <code className="font-mono text-[#E69F00]">v{pendingReconsent.targetVersion}</code> gives it these permissions:
+              {pendingReconsent.preview.firstInstall ? 'Installing ' : 'Updating '}
+              <strong className="text-white">{getAppDisplayName(pendingReconsent.app)}</strong> to{' '}
+              <code className="font-mono text-white">v{pendingReconsent.targetVersion}</code> requests:
             </p>
-            {pendingReconsent.change.kind === 'demo' && (
-              <p data-testid="reconsent-demo-note" className="mt-1.5 text-[12px] text-[#E69F00]">
-                Demo: this version and its permissions are made up. Approving downloads nothing.
-              </p>
-            )}
 
             <ul
               data-testid="permission-diff-list"
-              className="mt-3 space-y-1.5 rounded-xl border border-[#E69F00]/35 bg-obsidian/80 p-3 font-mono text-[12px] text-[#F0E442]"
+              className="mt-3 space-y-1.5 rounded-xl border border-white/[0.1] bg-obsidian/80 p-3 font-mono text-[12px] text-subtle"
             >
               {pendingReconsent.reasons.map((reason) => (
-                <li key={reason}>• {reason}</li>
+                <li key={reason}>· {reason}</li>
               ))}
             </ul>
 
@@ -833,7 +621,7 @@ export function StoreCatalog({
                 type="button"
                 data-testid="reconsent-cancel-btn"
                 onClick={() => setPendingReconsent(null)}
-                className="rounded-xl border border-white/15 bg-white/[0.04] px-3.5 py-2 text-[12.5px] font-medium text-subtle hover:text-white"
+                className="rounded-xl border border-white/12 bg-white/[0.04] px-3.5 py-2 text-[12.5px] font-medium text-subtle hover:text-white"
               >
                 Cancel
               </button>
@@ -841,9 +629,9 @@ export function StoreCatalog({
                 type="button"
                 data-testid="reconsent-approve-btn"
                 onClick={handleApprove}
-                className="rounded-xl bg-[#E69F00] px-3.5 py-2 text-[12.5px] font-semibold text-[#050608] hover:opacity-95"
+                className="rounded-xl bg-white px-3.5 py-2 text-[12.5px] font-semibold text-obsidian hover:opacity-90"
               >
-                {pendingReconsent.change.kind === 'demo' ? 'Approve (Demo)' : 'Approve & Install'}
+                Approve &amp; Install
               </button>
             </div>
           </div>

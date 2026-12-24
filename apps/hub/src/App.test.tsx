@@ -16,18 +16,17 @@ describe('<App /> studio grid', () => {
       const card = screen.getAllByTestId('studio-card').find((el) => el.dataset.slug === s.slug)!;
       expect(within(card).getByText(s.name)).toBeTruthy();
       expect(within(card).getByText(s.tagline)).toBeTruthy();
-      if (s.replaces) expect(within(card).getByText(s.replaces)).toBeTruthy();
-      expect(within(card).getByText(s.bundled ? 'Bundled' : 'Pending build')).toBeTruthy();
+      if (!s.bundled) expect(within(card).getByText('Pending')).toBeTruthy();
     }
     await screen.findAllByTestId('handoff-item');
   });
 
-  it('renders a 7th studio from data alone, with capability pills', async () => {
+  it('renders a 7th studio from data alone', async () => {
     render(<App studios={fixtureStudios()} platform={fakePlatform()} navigate={vi.fn()} />);
     expect(cardSlugs()).toContain(SEVENTH_STUDIO.slug);
     const card = screen.getAllByTestId('studio-card').find((el) => el.dataset.slug === SEVENTH_STUDIO.slug)!;
-    expect(within(card).getByText('Camera')).toBeTruthy();
-    expect(within(card).queryByText('Apple Pencil')).toBeNull();
+    expect(within(card).getByText(SEVENTH_STUDIO.name)).toBeTruthy();
+    expect(within(card).getByText(SEVENTH_STUDIO.tagline)).toBeTruthy();
     await screen.findAllByTestId('handoff-item');
   });
 
@@ -123,7 +122,6 @@ describe('<App /> handoffs, vault and import', () => {
 
   it('falls back to browser-preview sample data when no Tauri bridge exists', async () => {
     render(<App navigate={vi.fn()} />);
-    expect(await screen.findByText(/Browser preview · sample vault/)).toBeTruthy();
     expect((await screen.findAllByTestId('handoff-item')).length).toBeGreaterThan(0);
     expect((await screen.findAllByTestId('vault-file')).length).toBeGreaterThan(0);
   });

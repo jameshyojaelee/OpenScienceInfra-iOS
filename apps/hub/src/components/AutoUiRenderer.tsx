@@ -6,13 +6,10 @@ import {
   CheckCircle2,
   Copy,
   Dna,
-  Eye,
   Grid3X3,
   LayoutGrid,
   Play,
   Ruler,
-  ShieldCheck,
-  Sparkles,
   Table as TableIcon,
   Terminal,
   X,
@@ -1099,7 +1096,7 @@ function SequenceEditorWidget({
 }
 
 export const AUTO_UI_PREVIEW_BANNER =
-  'Preview Mode — No local `uv` Python runtime connected. Submitting validates your closed JSON Schema inputs and builds the exact `openscienceinfra run` command without fabricating scientific outputs.';
+  'Validates inputs and builds a local openscienceinfra CLI command without fabricating outputs.';
 
 /** Arguments that passed validation when no runtime was there to run them. */
 interface ValidatedCommand {
@@ -1294,52 +1291,47 @@ export function AutoUiRenderer({
       aria-label="Lane 3 Schema-Driven Auto-UI Renderer"
       className="glass rounded-[22px] p-4 sm:p-6"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 rounded-md bg-[#0072B2]/20 px-2 py-0.5 font-mono text-[10.5px] font-medium text-[#56B4E9] uppercase">
-              <Sparkles className="h-3 w-3" aria-hidden="true" />
-              Lane 3 · Auto-UI
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.05] px-2 py-0.5 font-mono text-[10.5px] text-subtle">
-              <ShieldCheck className="h-3 w-3 text-[#009E73]" aria-hidden="true" />
-              {activePack.privacyFloor}
-            </span>
-            <span className="font-mono text-[10.5px] text-muted">
-              osi-app.v2 · additionalProperties: false
-            </span>
-          </div>
-          <h2 className="mt-1.5 text-[19px] font-semibold tracking-[-0.02em] text-white">
-            {activePack.name} <span className="font-mono text-[13px] text-muted">v{activePack.version}</span>
+          <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-white">
+            {activePack.name}{' '}
+            <span className="font-mono text-[12px] font-normal text-muted">v{activePack.version}</span>
           </h2>
+          {!onExecute && (
+            <p data-testid="autoui-preview-banner" className="mt-1 text-[12.5px] text-muted">
+              {AUTO_UI_PREVIEW_BANNER}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex rounded-xl border border-white/10 bg-obsidian/70 p-1" role="tablist" aria-label="Auto-UI Packs">
-            {packs.map((pack) => (
-              <button
-                key={pack.id}
-                type="button"
-                role="tab"
-                data-testid={`auto-ui-pack-${pack.id}`}
-                aria-selected={pack.id === activePack.id}
-                onClick={() => switchPack(pack.id)}
-                className={`rounded-lg px-3 py-1 text-[12px] font-medium transition ${
-                  pack.id === activePack.id
-                    ? 'bg-white/15 text-white'
-                    : 'text-muted hover:text-ink'
-                }`}
-              >
-                {pack.name}
-              </button>
-            ))}
-          </div>
+          {packs.length > 1 && (
+            <div className="flex rounded-xl border border-white/[0.08] bg-obsidian/70 p-1" role="tablist" aria-label="Auto-UI Packs">
+              {packs.map((pack) => (
+                <button
+                  key={pack.id}
+                  type="button"
+                  role="tab"
+                  data-testid={`auto-ui-pack-${pack.id}`}
+                  aria-selected={pack.id === activePack.id}
+                  onClick={() => switchPack(pack.id)}
+                  className={`rounded-lg px-3 py-1 text-[12px] font-medium transition ${
+                    pack.id === activePack.id
+                      ? 'bg-white text-obsidian font-semibold'
+                      : 'text-muted hover:text-white'
+                  }`}
+                >
+                  {pack.name}
+                </button>
+              ))}
+            </div>
+          )}
           {onClose && (
             <button
               type="button"
               aria-label="Close Auto-UI"
               onClick={onClose}
-              className="rounded-xl border border-white/10 bg-white/[0.04] p-2 text-subtle hover:text-white"
+              className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-2 text-muted hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1347,19 +1339,8 @@ export function AutoUiRenderer({
         </div>
       </div>
 
-      {!onExecute && (
-        <div
-          role="note"
-          data-testid="autoui-preview-banner"
-          className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#E69F00]/50 bg-[#E69F00]/15 p-3 text-[12.5px] text-ink"
-        >
-          <Eye className="mt-0.5 h-4 w-4 shrink-0 text-[#E69F00]" aria-hidden="true" />
-          <p>{AUTO_UI_PREVIEW_BANNER}</p>
-        </div>
-      )}
-
       {/* Capability selector */}
-      <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Pack Capabilities">
+      <div className="mt-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Pack Capabilities">
         {activePack.capabilities.map((cap) => {
           const selected = cap.id === activeCapability.id;
           return (
@@ -1372,8 +1353,8 @@ export function AutoUiRenderer({
               onClick={() => switchCapability(cap)}
               className={`rounded-xl border px-3 py-1.5 text-[12.5px] font-medium transition ${
                 selected
-                  ? 'border-[#56B4E9]/60 bg-[#0072B2]/25 text-white'
-                  : 'border-white/10 bg-white/[0.03] text-subtle hover:border-white/20'
+                  ? 'border-white/25 bg-white text-obsidian font-semibold'
+                  : 'border-white/[0.08] bg-white/[0.025] text-muted hover:border-white/20 hover:text-white'
               }`}
             >
               {cap.title}
@@ -1382,7 +1363,7 @@ export function AutoUiRenderer({
         })}
       </div>
 
-      <p className="mt-3 text-[13px] text-subtle">{activeCapability.description}</p>
+      <p className="mt-3 text-[13px] text-muted">{activeCapability.description}</p>
 
       {/* Schema-generated form */}
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
@@ -1397,11 +1378,8 @@ export function AutoUiRenderer({
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[13px] font-medium text-ink" htmlFor={`field-${key}`}>
                   {label}
-                  {required && <span className="ml-1 text-[#D55E00]">*</span>}
+                  {required && <span className="ml-1 text-muted">*</span>}
                 </label>
-                <span className="font-mono text-[10.5px] text-muted">
-                  {widget ? `widget:${widget}` : prop.type}
-                </span>
               </div>
               {prop.description && <p className="text-[11.5px] text-muted">{prop.description}</p>}
 
@@ -1521,7 +1499,7 @@ export function AutoUiRenderer({
             type="submit"
             data-testid="auto-ui-submit"
             disabled={running}
-            className="press-scale inline-flex min-h-10 items-center gap-2 rounded-xl bg-[#0072B2] px-4 py-2 text-[13.5px] font-semibold text-white hover:bg-[#0072B2]/90 disabled:opacity-60"
+            className="press-scale inline-flex min-h-10 items-center gap-2 rounded-xl bg-white px-4 py-2 text-[13px] font-semibold text-obsidian hover:opacity-90 disabled:opacity-50"
           >
             {onExecute ? (
               <Play className="h-4 w-4" aria-hidden="true" />

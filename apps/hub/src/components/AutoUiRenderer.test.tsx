@@ -72,9 +72,7 @@ describe('AutoUiRenderer (Lane 3 Schema-Driven Auto-UI)', () => {
       />,
     );
     expect(screen.getByTestId('autoui-preview-banner').textContent).toBe(AUTO_UI_PREVIEW_BANNER);
-    expect(AUTO_UI_PREVIEW_BANNER).toBe(
-      'Preview Mode — No local `uv` Python runtime connected. Submitting validates your closed JSON Schema inputs and builds the exact `openscienceinfra run` command without fabricating scientific outputs.',
-    );
+    expect(AUTO_UI_PREVIEW_BANNER).toContain('without fabricating outputs');
     expect(screen.getByTestId('widget-plate-map')).toBeTruthy();
 
     // Select Standard brush (#E69F00) and paint well D4

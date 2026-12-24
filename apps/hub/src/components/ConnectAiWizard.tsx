@@ -227,31 +227,27 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
   };
 
   return (
-    <section aria-labelledby={titleId} data-testid="connect-ai-wizard" className="flex flex-col gap-5">
-      <div data-testid="privacy-banner" className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300/30 bg-[#0b1512] px-4 py-3">
-        <p className="flex items-center gap-2 text-[13.5px] font-medium text-emerald-100">
-          <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>
-            Stays here: raw files. Sent to AI: results & plots you approve
-            {privacyTier === 'strict_offline' && '. Strict offline is on, so nothing is sent'}
-          </span>
-        </p>
-        <span data-testid="privacy-pill" className="rounded-full border border-emerald-300/40 px-2.5 py-0.5 font-mono text-[11.5px] text-emerald-200">{privacyTier}</span>
-      </div>
-
+    <section aria-labelledby={titleId} data-testid="connect-ai-wizard" className="glass flex flex-col gap-5 rounded-[22px] bg-[#0b0d12]/95 p-5 sm:p-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 id={titleId} className="text-[20px] font-semibold text-white">Connect Your AI</h2>
-          <p className="mt-0.5 text-[14px] text-subtle">Which AI? Where?</p>
+          <h2 id={titleId} className="text-[19px] font-semibold tracking-[-0.02em] text-white">Connect AI</h2>
+          <p data-testid="privacy-banner" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
+            <span>
+              Raw files stay on device{privacyTier === 'strict_offline' ? ' · strict_offline active' : ' · only approved results shared'}
+            </span>
+            <span data-testid="privacy-pill" className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 font-mono text-[10.5px] text-subtle">
+              {privacyTier}
+            </span>
+          </p>
         </div>
         {onClose && (
-          <button type="button" onClick={onClose} aria-label="Close" className="press-scale inline-flex h-11 w-11 items-center justify-center rounded-full text-muted hover:bg-white/[0.06] hover:text-white">
-            <X className="h-5 w-5" aria-hidden="true" />
+          <button type="button" onClick={onClose} aria-label="Close" className="press-scale inline-flex h-9 w-9 items-center justify-center rounded-full text-muted hover:bg-white/[0.06] hover:text-white">
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
         )}
       </div>
 
-      <div role="group" aria-label="Which AI? Where?" className="grid gap-3 sm:grid-cols-3">
+      <div role="group" aria-label="Choose AI client" className="grid gap-2.5 sm:grid-cols-3">
         {PLACES.map(({ id, label, detail, icon: Icon }) => (
           <button
             key={id}
@@ -262,11 +258,13 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
               setWhere(id);
               setMessage(null);
             }}
-            className={`press-scale flex flex-col items-start gap-1.5 rounded-2xl border p-4 text-left ${where === id ? 'border-sky-300/60 bg-sky-300/10' : 'border-white/[0.08] bg-white/[0.03] hover:border-white/20'}`}
+            className={`press-scale flex flex-col items-start gap-1.5 rounded-2xl border p-4 text-left transition ${
+              where === id ? 'border-white/30 bg-white/[0.08]' : 'border-white/[0.08] bg-white/[0.02] hover:border-white/20'
+            }`}
           >
-            <Icon className="h-5 w-5 text-sky-300" aria-hidden="true" />
-            <span className="text-[14.5px] font-semibold text-white">{label}</span>
-            <span className="text-[12.5px] text-muted">{detail}</span>
+            <Icon className="h-4 w-4 text-subtle" aria-hidden="true" />
+            <span className="text-[13.5px] font-semibold text-white">{label}</span>
+            <span className="text-[12px] text-muted">{detail}</span>
           </button>
         ))}
       </div>

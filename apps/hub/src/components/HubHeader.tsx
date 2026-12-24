@@ -11,10 +11,7 @@ export function Wordmark() {
         <circle cx="23.2" cy="9.1" r="2" fill="#60a5fa" />
       </svg>
       <div className="min-w-0 leading-tight">
-        <div className="truncate text-[15px] font-semibold tracking-[-0.015em] text-white">Open Science Infra</div>
-        <div className="hidden font-mono text-[10.5px] tracking-wide text-muted uppercase sm:block">
-          Studio Hub · iOS &amp; iPadOS
-        </div>
+        <div className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-white">Open Science Infra</div>
       </div>
     </div>
   );
@@ -35,19 +32,18 @@ export function StrictOfflineToggle({ enabled, busy, onToggle }: StrictOfflineTo
       aria-label="Strict Offline Mode"
       disabled={busy}
       onClick={onToggle}
-      className={`press-scale inline-flex min-h-11 items-center gap-2 rounded-full border px-2.5 text-[13px] font-medium disabled:opacity-60 sm:px-3 ${
+      className={`press-scale inline-flex min-h-10 items-center gap-2 rounded-full border px-2.5 text-[12.5px] font-medium disabled:opacity-60 sm:px-3 ${
         enabled
-          ? 'border-emerald-400/40 bg-emerald-400/[0.12] text-emerald-200'
-          : 'border-white/[0.12] bg-white/[0.04] text-subtle'
+          ? 'border-emerald-400/35 bg-emerald-400/[0.1] text-emerald-200'
+          : 'border-white/[0.1] bg-white/[0.03] text-subtle hover:border-white/[0.18] hover:text-white'
       }`}
     >
       {enabled ? (
-        <ShieldCheck className="hidden h-4 w-4 sm:block" aria-hidden="true" />
+        <ShieldCheck className="hidden h-3.5 w-3.5 sm:block" aria-hidden="true" />
       ) : (
-        <Wifi className="hidden h-4 w-4 sm:block" aria-hidden="true" />
+        <Wifi className="hidden h-3.5 w-3.5 sm:block" aria-hidden="true" />
       )}
-      <span className="hidden sm:inline">Strict Offline</span>
-      <span className="sm:hidden">Offline</span>
+      <span>Offline</span>
       <span
         aria-hidden="true"
         className={`relative ml-0.5 inline-flex h-[18px] w-[30px] items-center rounded-full transition-colors ${
@@ -104,12 +100,12 @@ export function ImportMenu({ busy, onPickFiles, onPickFolder }: ImportMenuProps)
         aria-label="Import File / Folder"
         disabled={busy}
         onClick={() => setOpen((v) => !v)}
-        className="press-scale inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full bg-white px-3 text-[13px] font-semibold text-obsidian shadow-[0_8px_30px_rgba(0,0,0,0.45)] disabled:opacity-60 sm:px-4"
+        className="press-scale inline-flex min-h-10 min-w-10 items-center justify-center gap-1.5 rounded-full bg-white px-3 text-[12.5px] font-semibold text-obsidian shadow-[0_8px_24px_rgba(0,0,0,0.4)] disabled:opacity-60 sm:px-3.5"
       >
-        <Import className="h-4 w-4" aria-hidden="true" />
-        <span className="hidden sm:inline">Import File / Folder</span>
+        <Import className="h-3.5 w-3.5" aria-hidden="true" />
+        <span className="hidden sm:inline">Import</span>
         <ChevronDown
-          className={`hidden h-3.5 w-3.5 transition-transform sm:block ${open ? 'rotate-180' : ''}`}
+          className={`hidden h-3 w-3 transition-transform sm:block ${open ? 'rotate-180' : ''}`}
           aria-hidden="true"
         />
       </button>

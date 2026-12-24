@@ -8,7 +8,7 @@
  * - Backward-compatible chunk reassembly only when `/chunk-manifest.json` is non-empty.
  */
 
-const CACHE_NAME = 'osi-pwa-v7';
+const CACHE_NAME = 'osi-pwa-v8';
 const R2_BUNDLE_CACHE_NAME = 'osi-r2-bundles-v1';
 const CHUNK_CACHE_NAME = 'osi-chunks-v1';
 const R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
