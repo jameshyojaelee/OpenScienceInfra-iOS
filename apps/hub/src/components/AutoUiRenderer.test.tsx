@@ -248,11 +248,53 @@ describe('AutoUiRenderer (Lane 3 Schema-Driven Auto-UI)', () => {
     expect([bound('min'), bound('max')]).toEqual(['', '']);
   });
 
-  it('renders sequence-editor widget for CHRONA chrona.cis.predict with GC%, invalid-char warning, and FASTA stripping', () => {
+  it('renders sequence-editor widget for custom sequence pack with GC%, invalid-char warning, and FASTA stripping', () => {
     expect(stripFastaHeaders('>seq1\naugc\nGCUU')).toBe('AUGCGCUU');
     expect(analyzeSequence('AUGCZZ', 'rna').invalidChars).toEqual(['Z']);
 
-    render(<AutoUiRenderer packId="chrona" initialCapabilityId="chrona.cis.predict" />);
+    render(
+      <AutoUiRenderer
+        packs={[
+          {
+            schemaVersion: 'osi-app.v2',
+            id: 'seq-demo',
+            name: 'Sequence Demo',
+            version: '0.1.0',
+            discipline: 'biology',
+            runtime: 'uv-python',
+            privacyFloor: 'summary_only',
+            accentHex: '#0072B2',
+            capabilities: [
+              {
+                id: 'seq.check',
+                tool: 'seq_check',
+                title: 'Sequence Check',
+                description: 'Inspect an RNA sequence.',
+                effect: 'compute',
+                batchMode: 'single',
+                inputSchema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['sequence'],
+                  properties: {
+                    sequence: {
+                      type: 'string',
+                      title: 'Sequence (RNA / FASTA)',
+                      minLength: 10,
+                      'x-osi-widget': 'sequence-editor',
+                      'x-osi-alphabet': 'rna',
+                      default: 'AUGGCUAGCUUGACCGUAAUGCGGCUAA',
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        ]}
+        packId="seq-demo"
+        initialCapabilityId="seq.check"
+      />,
+    );
     expect(screen.getByTestId('widget-sequence-editor')).toBeTruthy();
 
     const textarea = screen.getByTestId('sequence-textarea') as HTMLTextAreaElement;

@@ -285,32 +285,6 @@
         "attestation": "slsa-v1-github-actions"
       },
       "revoked": false
-    },
-    {
-      "id": "chrona",
-      "version": "0.5.0",
-      "tier": "C",
-      "discipline": "biology",
-      "engineOwner": "CHRONA",
-      "runtime": "uv-python",
-      "description": "Compartmental Half-life & RNA-kinetics ODE Network Architecture: portable cis kinetics prediction & bundle verification.",
-      "tags": ["tier-2", "uv-python", "auto-ui", "rna-kinetics", "half-life", "chrona"],
-      "minHostVersion": "0.2.0",
-      "platforms": {
-        "any-python": {
-          "url": "https://bundles.openscienceinfra.com/chrona/0.5.0/chrona-0.5.0.tar.gz",
-          "sizeBytes": 4850000,
-          "sha256": "e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e"
-        }
-      },
-      "manifestSha256": "e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e",
-      "toolManifestSha256": "f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f",
-      "provenance": {
-        "repo": "https://github.com/jameshyojaelee/CHRONA",
-        "commit": "20261223-chrona-v050",
-        "attestation": "slsa-v1-github-actions"
-      },
-      "revoked": false
     }
   ]
 }

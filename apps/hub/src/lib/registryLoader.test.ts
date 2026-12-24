@@ -29,7 +29,6 @@ describe('registryLoader (Web PWA R2 Decoupling & Registry v2 Verifier)', () => 
       'figsmith',
       'cytocount',
       'lab-skills',
-      'chrona',
     ]) {
       expect(ids).toContain(requiredId);
     }
@@ -47,11 +46,6 @@ describe('registryLoader (Web PWA R2 Decoupling & Registry v2 Verifier)', () => 
     expect(labSkills.version).toBe('0.1.0');
     expect(labSkills.runtime).toBe('uv-python');
     expect(getAppRuntimeLane(labSkills)).toBe('tier-2');
-
-    const chrona = DEFAULT_R2_REGISTRY.apps.find((a) => a.id === 'chrona')!;
-    expect(chrona.version).toBe('0.5.0');
-    expect(chrona.runtime).toBe('uv-python');
-    expect(getAppRuntimeLane(chrona)).toBe('tier-2');
   });
 
   it('resolves lazy Tier-0 R2 CDN URLs with automatic GitHub Pages fallback and desktop deep link', async () => {

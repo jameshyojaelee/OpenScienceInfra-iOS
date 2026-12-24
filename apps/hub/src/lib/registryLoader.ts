@@ -180,7 +180,6 @@ export const GITHUB_REPO_BY_APP_ID: Readonly<Record<string, string>> = {
   sigcurve: 'SigCurve',
   figsmith: 'FigSmith',
   'lab-skills': 'lab-skills',
-  chrona: 'CHRONA',
   'rdkit-sidecar': 'BondSmith',
 };
 
@@ -194,7 +193,6 @@ export const APP_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   cytocount: 'CytoCount',
   'rdkit-sidecar': 'BondSmith RDKit Sidecar',
   'lab-skills': 'Lab Skills',
-  chrona: 'CHRONA',
 };
 
 export const APP_DEFAULT_PERMISSIONS: Readonly<Record<string, RegistryAppPermissions>> = {
@@ -260,13 +258,6 @@ export const APP_DEFAULT_PERMISSIONS: Readonly<Record<string, RegistryAppPermiss
     networkAllowlist: [],
     subprocess: false,
     privacyFloor: 'summary_only',
-  },
-  chrona: {
-    vaultRead: ['RNA/**', 'Raw/**'],
-    vaultWrite: ['RNA/**', 'Figures/**', 'Stats/**'],
-    networkAllowlist: [],
-    subprocess: false,
-    privacyFloor: 'strict_offline',
   },
 };
 
@@ -590,35 +581,6 @@ export const DEFAULT_R2_REGISTRY: RegistryV2 = {
       },
       revoked: false,
       permissions: APP_DEFAULT_PERMISSIONS['lab-skills'],
-    },
-    {
-      id: 'chrona',
-      displayName: 'CHRONA',
-      accentHex: '#E69F00',
-      version: '0.5.0',
-      tier: 'C',
-      discipline: 'biology',
-      engineOwner: 'CHRONA',
-      runtime: 'uv-python',
-      description: 'Compartmental Half-life & RNA-kinetics ODE Network Architecture: portable cis kinetics prediction & bundle verification.',
-      tags: ['tier-2', 'uv-python', 'auto-ui', 'rna-kinetics', 'half-life', 'chrona'],
-      minHostVersion: '0.2.0',
-      platforms: {
-        'any-python': {
-          url: `${R2_BUNDLES_ORIGIN}/chrona/0.5.0/chrona-0.5.0.tar.gz`,
-          sizeBytes: 4_850_000,
-          sha256: 'e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e',
-        },
-      },
-      manifestSha256: 'e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e',
-      toolManifestSha256: 'f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/CHRONA',
-        commit: '20261223-chrona-v050',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.chrona,
     },
   ],
 };

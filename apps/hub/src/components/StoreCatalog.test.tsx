@@ -18,22 +18,19 @@ describe('StoreCatalog ("Browse All" Store Tab)', () => {
     render(<StoreCatalog nowIso="2026-12-23T12:00:00Z" />);
     expect(screen.getByTestId('store-catalog')).toBeTruthy();
 
-    // All apps visible initially
+    // All public OSI apps visible initially
     expect(screen.getByTestId('store-app-card-sigcurve')).toBeTruthy();
     expect(screen.getByTestId('store-app-card-rdkit-sidecar')).toBeTruthy();
     expect(screen.getByTestId('store-app-card-lab-skills')).toBeTruthy();
-    expect(screen.getByTestId('store-app-card-chrona')).toBeTruthy();
 
     // Filter to Tier-2 (uv Python)
     fireEvent.click(screen.getByTestId('store-filter-lane-tier-2'));
     expect(screen.getByTestId('store-app-card-lab-skills')).toBeTruthy();
-    expect(screen.getByTestId('store-app-card-chrona')).toBeTruthy();
     expect(screen.queryByTestId('store-app-card-sigcurve')).toBeNull();
 
-    // Combine with Biology discipline -> only CHRONA
-    fireEvent.click(screen.getByTestId('store-filter-discipline-biology'));
-    expect(screen.getByTestId('store-app-card-chrona')).toBeTruthy();
-    expect(screen.queryByTestId('store-app-card-lab-skills')).toBeNull();
+    // Combine with Analysis discipline -> lab-skills
+    fireEvent.click(screen.getByTestId('store-filter-discipline-analysis'));
+    expect(screen.getByTestId('store-app-card-lab-skills')).toBeTruthy();
 
     // Filter to Tier-1 + Chemistry -> rdkit-sidecar
     fireEvent.click(screen.getByTestId('store-filter-lane-tier-1'));
@@ -114,10 +111,9 @@ describe('StoreCatalog ("Browse All" Store Tab)', () => {
     const desktopLink = screen.getByTestId('store-desktop-link-sigcurve') as HTMLAnchorElement;
     expect(desktopLink.getAttribute('href')).toBe('openscienceinfra://open?studio=sigcurve');
 
-    fireEvent.click(screen.getByTestId('store-open-autoui-chrona'));
+    fireEvent.click(screen.getByTestId('store-open-autoui-lab-skills'));
     expect(onOpenAutoUi).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('store-inline-autoui')).toBeTruthy();
-    expect(screen.getByTestId('widget-sequence-editor')).toBeTruthy();
   });
 });
 

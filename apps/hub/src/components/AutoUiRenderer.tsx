@@ -151,7 +151,7 @@ export interface AutoUiRunResult {
   }>;
 }
 
-/** Built-in real pack schemas for `lab-skills` v0.1.0 and `CHRONA` v0.5.0. */
+/** Built-in real pack schemas for `lab-skills` v0.1.0. */
 export const AUTO_UI_PACKS: readonly AutoUiPackSpec[] = [
   {
     schemaVersion: 'osi-app.v2',
@@ -329,92 +329,6 @@ export const AUTO_UI_PACKS: readonly AutoUiPackSpec[] = [
               type: 'boolean',
               title: 'Skip plot export',
               default: false,
-            },
-          },
-        },
-      },
-    ],
-  },
-  {
-    schemaVersion: 'osi-app.v2',
-    id: 'chrona',
-    name: 'CHRONA',
-    version: '0.5.0',
-    discipline: 'biology',
-    runtime: 'uv-python',
-    privacyFloor: 'strict_offline',
-    accentHex: OKABE_ITO_PALETTE.orange,
-    capabilities: [
-      {
-        id: 'chrona.cis.predict',
-        tool: 'chrona_cis_predict',
-        title: 'CHRONA Cis RNA Kinetics Predict',
-        description:
-          'Predict compartmental half-life, nuclear export, and decay kinetics from transcript RNA/DNA sequence using portable CHRONA cis bundles.',
-        effect: 'compute',
-        batchMode: 'single',
-        inputSchema: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['sequence', 'bundle_path'],
-          properties: {
-            sequence: {
-              type: 'string',
-              title: 'Transcript sequence (RNA / DNA / FASTA)',
-              description: 'Paste raw sequence or FASTA; live base count, GC%, and invalid-residue checks.',
-              minLength: 10,
-              'x-osi-widget': 'sequence-editor',
-              'x-osi-alphabet': 'rna',
-              default: 'AUGGCUAGCUUGACCGUAAUGCGGCUAA',
-            },
-            bundle_path: {
-              type: 'string',
-              title: 'Portable cis bundle path',
-              minLength: 1,
-              default: 'RNA/bundles/chrona-cis-v0.5.0',
-            },
-            compartment_mode: {
-              type: 'string',
-              title: 'Kinetic compartment readout',
-              enum: ['full_ode', 'cytoplasmic_half_life', 'nuclear_export'],
-              default: 'full_ode',
-            },
-            offline_only: {
-              type: 'boolean',
-              title: 'Enforce HALO_OFFLINE=1 (forbid remote fetch)',
-              default: true,
-            },
-          },
-        },
-      },
-      {
-        id: 'chrona.verify',
-        tool: 'chrona_verify',
-        title: 'CHRONA Bundle & Custody Verify',
-        description:
-          'Verify SHA-256 hashes, strict state-dict keys, custody immutability (0o444), and 16 figure-table checksums.',
-        effect: 'read',
-        batchMode: 'single',
-        inputSchema: {
-          type: 'object',
-          additionalProperties: false,
-          required: ['bundle_path'],
-          properties: {
-            bundle_path: {
-              type: 'string',
-              title: 'CHRONA SDK bundle directory',
-              minLength: 1,
-              default: 'RNA/bundles/halo5-prod-8f3s',
-            },
-            check_figures: {
-              type: 'boolean',
-              title: 'Verify all 16 figure table SHA-256 checksums',
-              default: true,
-            },
-            strict_custody: {
-              type: 'boolean',
-              title: 'Enforce HALO_STRICT_CUSTODY=1',
-              default: true,
             },
           },
         },

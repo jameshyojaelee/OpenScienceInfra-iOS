@@ -182,7 +182,7 @@ test('M2.3: public/registry.json conforms to registry.v2 structure and sw.js v5 
   assert.match(registry.signing.signatures[0].sigHex, /^[0-9a-f]{128}$/i);
 
   const ids = new Set(registry.apps.map((a) => a.id));
-  for (const expected of ['sigcurve', 'pstash', 'flowcyto', 'pixelogy', 'bondsmith', 'figsmith', 'cytocount', 'lab-skills', 'chrona']) {
+  for (const expected of ['sigcurve', 'pstash', 'flowcyto', 'pixelogy', 'bondsmith', 'figsmith', 'cytocount', 'lab-skills']) {
     assert.ok(ids.has(expected), `registry.json missing ${expected}`);
   }
   const sigcurve = registry.apps.find((a) => a.id === 'sigcurve');
