@@ -329,3 +329,88 @@ describe('runFromAutoUiResult', () => {
     expect(acceptBlocker(run, run.items[1]!)).toBeNull();
   });
 });
+
+describe('<App /> desktop isolated studio window launcher', () => {
+  afterEach(() => {
+    delete window.__OSI_HOST__;
+    delete window.__TAURI_INTERNALS__;
+  });
+
+  function stubDesktopHost() {
+    const invoke = vi.fn(async () => ({
+      appId: 'pstash',
+      version: 'bundled',
+      label: 'studio-pstash',
+      url: 'tauri://localhost/studios/pstash/index.html',
+      profileDir: '/tmp/.osi/profiles/pstash',
+      withGlobalTauri: false,
+      strictOffline: false,
+      reused: false,
+    }));
+    window.__OSI_HOST__ = {
+      schemaVersion: 2,
+      hostVersion: '0.1.0',
+      platform: 'macos',
+      studioSlug: 'hub',
+      vaultRoot: 'OSI-Vault',
+      safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+      applePencilConnected: false,
+      capabilities: {
+        isolatedWindow: true,
+        nativeSidecars: true,
+        uvPython: true,
+        r2LazyBundles: false,
+        strictOfflineEnforced: false,
+        customProtocol: 'osiapp',
+      },
+      returnToHub: () => {},
+      openStudio: async () => {},
+    };
+    window.__TAURI_INTERNALS__ = {
+      invoke: invoke as unknown as <T = unknown>(
+        cmd: string,
+        args?: Record<string, unknown>,
+      ) => Promise<T>,
+    };
+    return invoke;
+  }
+
+  it('calls osi_host_open_studio_window instead of navigating main to /studios/<slug>/', async () => {
+    const invoke = stubDesktopHost();
+    const navigate = vi.fn();
+    render(<App studios={fixtureStudios()} platform={fakePlatform()} navigate={navigate} />);
+
+    // 1. Clicking a bundled studio card opens an isolated window instead of navigating `main`.
+    fireEvent.click(screen.getByRole('button', { name: 'Open pStash' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('osi_host_open_studio_window', {
+        slug: 'pstash',
+        appId: 'pstash',
+      }),
+    );
+    expect(navigate).not.toHaveBeenCalled();
+
+    // 2. Opening a handoff forwards handoffId to `osi_host_open_studio_window`, never `navigate`.
+    const item = await screen.findByTestId('handoff-item');
+    fireEvent.click(within(item).getByRole('button', { name: /Open in SigCurve/ }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('osi_host_open_studio_window', {
+        slug: 'sigcurve',
+        appId: 'sigcurve',
+        handoffId: 'h_42',
+      }),
+    );
+    expect(navigate).not.toHaveBeenCalled();
+
+    // 3. Opening a vault file forwards filePath to `osi_host_open_studio_window`, never `navigate`.
+    fireEvent.click(await screen.findByRole('button', { name: 'Open cells.ome.tif in Pixelogy' }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('osi_host_open_studio_window', {
+        slug: 'pixelogy',
+        appId: 'pixelogy',
+        filePath: 'OSI-Vault/Imaging/cells.ome.tif',
+      }),
+    );
+    expect(navigate).not.toHaveBeenCalled();
+  });
+});

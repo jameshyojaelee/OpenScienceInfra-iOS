@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-osi-host-enabled-studios"
+description = "Enables the osi_host_enabled_studios command without any pre-configured scope."
+commands.allow = ["osi_host_enabled_studios"]
+
+[[permission]]
+identifier = "deny-osi-host-enabled-studios"
+description = "Denies the osi_host_enabled_studios command without any pre-configured scope."
+commands.deny = ["osi_host_enabled_studios"]

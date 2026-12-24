@@ -1,9 +1,15 @@
 {
-  "$schema": "../gen/schemas/mobile-schema.json",
+  "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "hub-shell",
-  "description": "Hub-shell-only capability granting osi-platform:hub (allow-set-strict-offline). Runtime URL isolation in tauri-plugin-osi-platform further blocks any /studios/<slug>/ page from invoking set_strict_offline.",
+  "description": "Hub-shell-only desktop capability granting osi-platform:hub, osi-store:default, and osi:default exclusively to the Hub (`main`) window. Isolated studio windows (`studio-<slug>`) never inherit Hub store or offline permissions; each studio window receives only the least-privilege capability derived from its signed osi-app.json.",
+  "platforms": ["macOS", "windows", "linux"],
   "windows": ["main"],
   "permissions": [
-    "osi-platform:hub"
+    "allow-osi-host-enabled-studios",
+    "allow-osi-host-drain-pending-open-files",
+    "allow-osi-host-open-studio-window",
+    "osi-platform:hub",
+    "osi-store:default",
+    "osi:default"
   ]
 }

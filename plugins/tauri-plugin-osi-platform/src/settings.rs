@@ -8,9 +8,98 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Result, vault::atomic_write};
+use crate::{error::{Error, Result}, vault::atomic_write};
 
 pub const SETTINGS_FILE_NAME: &str = "osi-platform.settings.json";
+pub const VAULT_PRIVACY_POLICY_REL: &str = ".osi/privacy.yaml";
+
+/// Reads the canonical `<vault>/.osi/privacy.yaml` policy if present.
+///
+/// Returns `None` when the file does not exist yet. When present, any symlink, unreadable file,
+/// or malformed/unknown policy fails closed (`Some(true)` = strict offline) to match
+/// `osi_core::privacy::PrivacyShield::from_policy`.
+pub fn read_vault_privacy_strict_offline(vault_root: &Path) -> Option<bool> {
+    if let Some(env_policy) = std::env::var_os("OSI_PRIVACY_POLICY").filter(|v| !v.is_empty()) {
+        return Some(read_privacy_policy_file(Path::new(&env_policy)).unwrap_or(true));
+    }
+    let osi_dir = vault_root.join(".osi");
+    if let Ok(meta) = fs::symlink_metadata(&osi_dir) {
+        if meta.file_type().is_symlink() {
+            return Some(true);
+        }
+    }
+    let path = osi_dir.join("privacy.yaml");
+    read_privacy_policy_file(&path)
+}
+
+fn read_privacy_policy_file(path: &Path) -> Option<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(true),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Some(true);
+    }
+    let raw = match fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return Some(true),
+    };
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.len() != 1 {
+        return Some(true);
+    }
+    let Some((key, value)) = lines[0].split_once(':') else {
+        return Some(true);
+    };
+    if key.trim() != "tier" {
+        return Some(true);
+    }
+    let tier = value.trim().trim_matches(|c| c == '"' || c == '\'');
+    match tier {
+        "summary_only" | "open_local_default" => Some(false),
+        "strict_offline" => Some(true),
+        _ => Some(true),
+    }
+}
+
+/// Atomically writes the canonical `<vault>/.osi/privacy.yaml` policy, rejecting symlinks so
+/// writes remain strictly confined inside the vault.
+pub fn write_vault_privacy_strict_offline(vault_root: &Path, enabled: bool) -> Result<()> {
+    let osi_dir = vault_root.join(".osi");
+    if let Ok(meta) = fs::symlink_metadata(&osi_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(Error::PathTraversal(
+                "vault .osi directory must not be a symlink".into(),
+            ));
+        }
+    }
+    fs::create_dir_all(&osi_dir)?;
+    let path = osi_dir.join("privacy.yaml");
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err(Error::PathTraversal(
+                "vault privacy.yaml must not be a symlink".into(),
+            ));
+        }
+    }
+    let body = if enabled {
+        "tier: strict_offline\n"
+    } else {
+        "tier: summary_only\n"
+    };
+    atomic_write(&path, body.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -92,5 +181,36 @@ mod tests {
         fs::create_dir_all(dir.path().join("file-as-dir")).unwrap();
         assert!(store.set_strict_offline(true).is_err());
         assert!(!store.get().strict_offline);
+    }
+
+    #[test]
+    fn vault_privacy_yaml_round_trip_and_fail_closed_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("OSI-Vault");
+        assert_eq!(read_vault_privacy_strict_offline(&vault), None);
+
+        write_vault_privacy_strict_offline(&vault, true).unwrap();
+        assert_eq!(read_vault_privacy_strict_offline(&vault), Some(true));
+        assert_eq!(
+            fs::read_to_string(vault.join(".osi/privacy.yaml")).unwrap(),
+            "tier: strict_offline\n"
+        );
+
+        write_vault_privacy_strict_offline(&vault, false).unwrap();
+        assert_eq!(read_vault_privacy_strict_offline(&vault), Some(false));
+        assert_eq!(
+            fs::read_to_string(vault.join(".osi/privacy.yaml")).unwrap(),
+            "tier: summary_only\n"
+        );
+
+        // Malformed or extra keys fail closed to strict_offline = true
+        for bad in ["", "tier: [broken", "tier: relaxed\n", "tier: summary_only\nextra: 1\n"] {
+            fs::write(vault.join(".osi/privacy.yaml"), bad).unwrap();
+            assert_eq!(
+                read_vault_privacy_strict_offline(&vault),
+                Some(true),
+                "expected fail-closed for {bad:?}"
+            );
+        }
     }
 }

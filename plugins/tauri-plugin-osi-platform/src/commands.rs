@@ -40,11 +40,37 @@ fn decode_b64(field: &str, value: &str, limit: usize) -> Result<Vec<u8>> {
 /// Derives the caller's studio slug from the host-controlled WebView URL rather than trusting
 /// JS-supplied parameters. Returns `None` when the caller is the Hub shell (`/` or `/index.html`).
 pub(crate) fn caller_studio_from_url(url: &str) -> Option<String> {
-    let path = url
-        .split_once("://")
-        .map(|(_, rest)| rest.find('/').map(|i| &rest[i..]).unwrap_or("/"))
-        .unwrap_or(url);
-    let clean = path.split(&['?', '#'][..]).next().unwrap_or(path);
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let scheme_lower = scheme.to_ascii_lowercase();
+        let without_qf = rest.split(&['?', '#'][..]).next().unwrap_or(rest);
+        let (host, path) = match without_qf.find('/') {
+            Some(i) => (&without_qf[..i], &without_qf[i..]),
+            None => (without_qf, "/"),
+        };
+        if scheme_lower == "osiapp" {
+            let slug = host.trim();
+            if !slug.is_empty() && !slug.eq_ignore_ascii_case("hub") {
+                return Some(slug.to_ascii_lowercase());
+            }
+            return None;
+        }
+        if matches!(scheme_lower.as_str(), "http" | "https") {
+            let host_lower = host.to_ascii_lowercase();
+            if let Some(after) = host_lower.strip_prefix("osiapp.") {
+                let slug = after.strip_suffix(".localhost").unwrap_or(after);
+                if !slug.is_empty() && slug != "hub" {
+                    return Some(slug.to_owned());
+                }
+            }
+        }
+        let rest_path = path.strip_prefix("/studios/")?;
+        let slug = rest_path.split('/').next()?.trim();
+        if slug.is_empty() {
+            return None;
+        }
+        return Some(slug.to_ascii_lowercase());
+    }
+    let clean = url.split(&['?', '#'][..]).next().unwrap_or(url);
     let rest = clean.strip_prefix("/studios/")?;
     let slug = rest.split('/').next()?.trim();
     if slug.is_empty() {
@@ -54,6 +80,12 @@ pub(crate) fn caller_studio_from_url(url: &str) -> Option<String> {
 }
 
 fn webview_caller_studio<R: Runtime>(webview: &Webview<R>) -> Option<String> {
+    if let Some(slug) = webview.label().strip_prefix("studio-") {
+        let clean = slug.trim();
+        if !clean.is_empty() {
+            return Some(clean.to_ascii_lowercase());
+        }
+    }
     webview
         .url()
         .ok()
@@ -88,6 +120,12 @@ pub(crate) async fn set_strict_offline<R: Runtime>(
     state: State<'_, OsiPlatform<R>>,
     enabled: bool,
 ) -> Result<bool> {
+    if webview.label() != "main" {
+        return Err(Error::PermissionDenied(format!(
+            "window {:?} cannot modify Strict Offline Mode (Hub shell only)",
+            webview.label()
+        )));
+    }
     if let Some(caller) = webview_caller_studio(&webview) {
         return Err(Error::PermissionDenied(format!(
             "studio {caller:?} cannot modify Strict Offline Mode (Hub shell only)"
@@ -95,6 +133,9 @@ pub(crate) async fn set_strict_offline<R: Runtime>(
     }
     let core = state.core.clone();
     let value = blocking(move || core.set_strict_offline(enabled)).await?;
+    if let Some(hook) = state.on_strict_offline_changed.as_ref() {
+        hook(&app, value);
+    }
     let _ = app.emit(
         "osi:strict-offline-changed",
         serde_json::json!({ "enabled": value }),
@@ -618,6 +659,14 @@ mod tests {
         assert_eq!(
             caller_studio_from_url("https://app.openscienceinfra.com/studios/CytoCount/"),
             Some("cytocount".into())
+        );
+        assert_eq!(
+            caller_studio_from_url("osiapp://sigcurve/index.html"),
+            Some("sigcurve".into())
+        );
+        assert_eq!(
+            caller_studio_from_url("http://osiapp.sigcurve.localhost/index.html"),
+            Some("sigcurve".into())
         );
     }
 }

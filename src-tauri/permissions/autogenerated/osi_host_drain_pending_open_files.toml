@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-osi-host-drain-pending-open-files"
+description = "Enables the osi_host_drain_pending_open_files command without any pre-configured scope."
+commands.allow = ["osi_host_drain_pending_open_files"]
+
+[[permission]]
+identifier = "deny-osi-host-drain-pending-open-files"
+description = "Denies the osi_host_drain_pending_open_files command without any pre-configured scope."
+commands.deny = ["osi_host_drain_pending_open_files"]

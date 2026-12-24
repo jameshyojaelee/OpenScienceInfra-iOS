@@ -22,14 +22,47 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tauri-plugin-osi-platform = { path = "../plugins/tauri-plugin-osi-platform" }
 
+# Desktop-only OSI v2 host bridge (`plugin:osi|*`, `plugin:osi-store|*`, `osiapp://` protocol,
+# dynamic studio isolation). Strictly gated off iOS so `aarch64-apple-ios` stays 100% clean.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+tauri = { version = "2", features = ["dynamic-acl"] }
+tauri-plugin-osi = { path = "../../OpenScienceInfra/crates/tauri-plugin-osi" }
+tauri-plugin-osi-store = { path = "../../OpenScienceInfra/crates/tauri-plugin-osi-store" }
+osi-core = { path = "../../OpenScienceInfra/crates/osi-core" }
+osi-supervisor = { path = "../../OpenScienceInfra/crates/osi-supervisor" }
+
+[target.'cfg(not(target_os = "ios"))'.dev-dependencies]
+ed25519-dalek = "2.2"
+hex = "0.4"
+tar = "0.4"
+tauri = { version = "2", features = ["test", "dynamic-acl"] }
+tempfile = "3"
+
 # Optional studio plugins enabled incrementally as each studio repo lands its crate.
 # Adding App #7+ is literally 1 dependency line here + 1 `.plugin(...)` line in `src/lib.rs`.
-tauri-plugin-pstash = { path = "../../pStash/packages/tauri-plugin-pstash", optional = true }
-tauri-plugin-flowcyto = { path = "../../FlowCyto/crates/tauri-plugin-flowcyto", optional = true }
-tauri-plugin-pixelogy = { path = "../../Pixelogy/crates/tauri-plugin-pixelogy", optional = true }
-tauri-plugin-bondsmith = { path = "../../BondSmith/crates/tauri-plugin-bondsmith", optional = true }
-tauri-plugin-sigcurve = { path = "../../SigCurve/crates/tauri-plugin-sigcurve", optional = true }
-tauri-plugin-figsmith = { path = "../../FigSmith/crates/tauri-plugin-figsmith", optional = true }
+[dependencies.tauri-plugin-pstash]
+path = "../../pStash/packages/tauri-plugin-pstash"
+optional = true
+
+[dependencies.tauri-plugin-flowcyto]
+path = "../../FlowCyto/crates/tauri-plugin-flowcyto"
+optional = true
+
+[dependencies.tauri-plugin-pixelogy]
+path = "../../Pixelogy/crates/tauri-plugin-pixelogy"
+optional = true
+
+[dependencies.tauri-plugin-bondsmith]
+path = "../../BondSmith/crates/tauri-plugin-bondsmith"
+optional = true
+
+[dependencies.tauri-plugin-sigcurve]
+path = "../../SigCurve/crates/tauri-plugin-sigcurve"
+optional = true
+
+[dependencies.tauri-plugin-figsmith]
+path = "../../FigSmith/crates/tauri-plugin-figsmith"
+optional = true
 
 [features]
 default = ["all-studios"]

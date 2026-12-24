@@ -19,7 +19,13 @@ import { RecipeShareDrawer } from './components/RecipeShareDrawer';
 import { StoreCatalog } from './components/StoreCatalog';
 import { StudioCard } from './components/StudioCard';
 import { VaultBrowser } from './components/VaultBrowser';
-import { createHubPlatform, type HubPlatform, type OpenFileEvent } from './lib/platform';
+import {
+  createHubPlatform,
+  invokeOpenDesktopStudioWindow,
+  isOsiDesktopHost,
+  type HubPlatform,
+  type OpenFileEvent,
+} from './lib/platform';
 import { probeAndResolveStudioBundleUrl, type RegistryAppEntry } from './lib/registryLoader';
 import {
   batchManifestRelativeName,
@@ -296,6 +302,26 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
     (slug: string, options: LaunchOptions = {}) => {
       const useAnimatedCurtain = navigate === defaultNavigate;
       const target = findStudio(studios, slug);
+      // On Desktop, studios MUST NEVER run inside the Hub's `main` window (prevents
+      // `history.replaceState` Hub impersonation). Always open an isolated `studio-<slug>` window.
+      if (isOsiDesktopHost()) {
+        platform.haptic('selection');
+        void invokeOpenDesktopStudioWindow(slug, options).catch(() => {
+          showNotice({
+            tone: 'error',
+            title: `Couldn’t open ${target?.name ?? slug} in an isolated window`,
+            body: 'Install the studio from the Store or verify it is bundled for desktop.',
+          });
+        });
+        if (target) {
+          return {
+            status: 'launched' as const,
+            studio: target,
+            url: `osiapp://${encodeURIComponent(slug)}/index.html`,
+          };
+        }
+        return { status: 'unknown' as const, slug };
+      }
       const isRemoteLaunch = Boolean(
         target?.bundled &&
           ((target.deliveryMode === 'r2-lazy' && !isNativeHost()) || isRemoteUrl(target.entry)),
@@ -355,7 +381,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
   /** Store "Launch Web App": the Hub's own copy when it has one, otherwise the bundle the catalog lists. */
   const launchFromStore = useCallback(
     (app: RegistryAppEntry) => {
-      if (findStudio(studios, app.id)?.bundled || isNativeHost()) {
+      if (isOsiDesktopHost() || findStudio(studios, app.id)?.bundled || isNativeHost()) {
         launch(app.id);
         return;
       }

@@ -46,10 +46,14 @@ pub use models::*;
 /// Environment variable that overrides the vault location on non-iOS targets (dev/testing).
 pub const VAULT_ROOT_ENV: &str = "OSI_VAULT_ROOT";
 
+/// Host callback invoked synchronously after `set_strict_offline` persists the new policy.
+pub type StrictOfflineHook<R> = Arc<dyn Fn(&tauri::AppHandle<R>, bool) + Send + Sync>;
+
 /// Managed plugin state.
 pub struct OsiPlatform<R: Runtime> {
     core: Arc<platform::PlatformCore>,
     native: Native<R>,
+    on_strict_offline_changed: Option<StrictOfflineHook<R>>,
 }
 
 impl<R: Runtime> OsiPlatform<R> {
@@ -104,7 +108,8 @@ fn resolve_settings_path<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBu
 }
 
 /// Where the vault lives: `<Documents>/OSI-Vault` on iOS (visible to Files.app when the host
-/// enables file sharing), `<app_data_dir>/OSI-Vault` elsewhere unless `OSI_VAULT_ROOT` is set.
+/// enables file sharing), `$OSI_VAULT_ROOT` or `~/OSI-Vault` on desktop (matching `osi-store`
+/// and `tauri-plugin-osi`, falling back to `<app_data_dir>/OSI-Vault` only when `HOME` is unset).
 fn resolve_vault_root<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf> {
     #[cfg(target_os = "ios")]
     {
@@ -120,12 +125,15 @@ fn resolve_vault_root<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf> 
         if let Some(root) = vault_root_override() {
             return Ok(root);
         }
+        let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        if let Some(home) = std::env::var_os(home_var).filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(home).join(vault::VAULT_DIR_NAME));
+        }
         Ok(app.path().app_data_dir()?.join(vault::VAULT_DIR_NAME))
     }
 }
 
-/// Builds the plugin. All commands are namespaced by Tauri as `plugin:osi-platform|<name>`.
-pub fn init<R: Runtime>() -> TauriPlugin<R> {
+fn build_plugin<R: Runtime>(hook: Option<StrictOfflineHook<R>>) -> TauriPlugin<R> {
     Builder::new("osi-platform")
         .invoke_handler(tauri::generate_handler![
             commands::get_system_info,
@@ -149,7 +157,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             commands::trigger_haptic,
             commands::ensure_odr_pack,
         ])
-        .setup(|app, _api| {
+        .setup(move |app, _api| {
             let vault_root = resolve_vault_root(app)?;
             let settings_path = resolve_settings_path(app)?;
             let core = Arc::new(platform::PlatformCore::new(&vault_root, settings_path)?);
@@ -159,10 +167,24 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             let native = mobile::init(app, _api)?;
             #[cfg(not(target_os = "ios"))]
             let native = desktop::init(app)?;
-            app.manage(OsiPlatform { core, native });
+            app.manage(OsiPlatform {
+                core,
+                native,
+                on_strict_offline_changed: hook.clone(),
+            });
             Ok(())
         })
         .build()
+}
+
+/// Builds the plugin. All commands are namespaced by Tauri as `plugin:osi-platform|<name>`.
+pub fn init<R: Runtime>() -> TauriPlugin<R> {
+    build_plugin(None)
+}
+
+/// Builds the plugin with a synchronous host hook invoked whenever `set_strict_offline` succeeds.
+pub fn init_with_strict_offline_hook<R: Runtime>(hook: StrictOfflineHook<R>) -> TauriPlugin<R> {
+    build_plugin(Some(hook))
 }
 
 #[cfg(test)]

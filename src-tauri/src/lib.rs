@@ -9,21 +9,75 @@
 //!   unified mobile mode while preserving standalone desktop builds unchanged.
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "ios"))]
+use std::sync::Arc;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
+#[cfg(not(target_os = "ios"))]
+pub mod desktop;
 mod generated_routing;
 
 #[derive(Default)]
-struct PendingOpenFiles(Mutex<Vec<OpenFileEventPayload>>);
+pub(crate) struct PendingOpenFiles(pub(crate) Mutex<Vec<OpenFileEventPayload>>);
 
-#[tauri::command]
-fn osi_host_drain_pending_open_files(state: State<'_, PendingOpenFiles>) -> Vec<OpenFileEventPayload> {
-    state
+pub(crate) fn is_hub_caller(label: &str, url: &str) -> bool {
+    #[cfg(not(target_os = "ios"))]
+    {
+        matches!(
+            osi_supervisor::Caller::identify(label, url),
+            Ok(osi_supervisor::Caller::Hub)
+        )
+    }
+    #[cfg(target_os = "ios")]
+    {
+        if label != "main" {
+            return false;
+        }
+        let Some((scheme, rest)) = url.split_once("://") else {
+            return false;
+        };
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let scheme = scheme.to_ascii_lowercase();
+        let host = host.to_ascii_lowercase();
+        let ok_origin = matches!(
+            (scheme.as_str(), host.as_str()),
+            ("tauri", "localhost") | ("http" | "https", "tauri.localhost")
+        ) || (scheme == "http"
+            && (host == "localhost"
+                || host == "127.0.0.1"
+                || host.starts_with("localhost:")
+                || host.starts_with("127.0.0.1:")));
+        if !ok_origin {
+            return false;
+        }
+        let trimmed = path.trim_matches('/');
+        trimmed.is_empty() || trimmed.eq_ignore_ascii_case("index.html")
+    }
+}
+
+pub(crate) fn drain_pending_open_files_for_caller<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    pending: &PendingOpenFiles,
+) -> std::result::Result<Vec<OpenFileEventPayload>, String> {
+    let caller_url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+    if !is_hub_caller(webview.label(), &caller_url) {
+        return Err("forbidden: hub-only command".to_owned());
+    }
+    Ok(pending
         .0
         .lock()
         .map(|mut q| std::mem::take(&mut *q))
-        .unwrap_or_default()
+        .unwrap_or_default())
+}
+
+#[tauri::command]
+fn osi_host_drain_pending_open_files<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, PendingOpenFiles>,
+) -> std::result::Result<Vec<OpenFileEventPayload>, String> {
+    drain_pending_open_files_for_caller(&webview, state.inner())
 }
 
 /// Extension-to-studio router generated 1:1 from `studios.lock.json` via `sync-studios.mjs`.
@@ -56,8 +110,9 @@ pub struct OpenFileEventPayload {
     pub target_studio: Option<String>,
 }
 
-/// Initialization script injected before every page in the WKWebView so any mounted
+/// Initialization script injected before every page in the iOS/iPadOS WKWebView so any mounted
 /// studio detects `window.__OSI_HOST__` synchronously at module evaluation time.
+#[cfg(target_os = "ios")]
 const OSI_HOST_INIT_SCRIPT: &str = r##"
 (function () {
   if (window.__OSI_HOST__) return;
@@ -109,8 +164,7 @@ const OSI_HOST_INIT_SCRIPT: &str = r##"
 })();
 "##;
 
-#[tauri::command]
-fn osi_host_enabled_studios() -> Vec<&'static str> {
+pub(crate) fn enabled_studios() -> Vec<&'static str> {
     let mut studios = Vec::new();
     #[cfg(feature = "studio-pstash")]
     studios.push("pstash");
@@ -129,16 +183,50 @@ fn osi_host_enabled_studios() -> Vec<&'static str> {
     studios
 }
 
+#[tauri::command]
+fn osi_host_enabled_studios() -> Vec<&'static str> {
+    enabled_studios()
+}
+
+pub(crate) fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default()
-        .manage(PendingOpenFiles::default())
-        .plugin(tauri_plugin_osi_platform::init())
-        .invoke_handler(tauri::generate_handler![
-            osi_host_enabled_studios,
-            osi_host_drain_pending_open_files
-        ]);
+    let mut builder = tauri::Builder::default().manage(PendingOpenFiles::default());
+
+    #[cfg(target_os = "ios")]
+    {
+        builder = builder
+            .plugin(tauri_plugin_osi_platform::init())
+            .invoke_handler(tauri::generate_handler![
+                osi_host_enabled_studios,
+                osi_host_drain_pending_open_files
+            ]);
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    {
+        let hub_config = desktop::default_hub_config()
+            .expect("error while resolving Open Science Infra desktop HubConfig");
+        builder = builder
+            .manage(desktop::LaunchedStudioWindows::default())
+            .plugin(tauri_plugin_osi_platform::init_with_strict_offline_hook(
+                Arc::new(desktop::sync_strict_offline_change),
+            ))
+            .plugin(tauri_plugin_osi::init())
+            // Registers `plugin:osi-store|*` AND the desktop `osiapp://` custom URI scheme
+            // handler (`register_uri_scheme_protocol("osiapp", ...)`) backed by `DynamicStore`
+            // and `OsiAppProtocolHandler` (strict path containment, window binding, and CSP).
+            .plugin(tauri_plugin_osi_store::init(hub_config))
+            .invoke_handler(tauri::generate_handler![
+                osi_host_enabled_studios,
+                osi_host_drain_pending_open_files,
+                desktop::osi_host_open_studio_window
+            ]);
+    }
 
     #[cfg(feature = "studio-pstash")]
     {
@@ -171,6 +259,28 @@ pub fn run() {
 
     let app = builder
         .setup(|app| {
+            #[cfg(target_os = "ios")]
+            let init_script = OSI_HOST_INIT_SCRIPT.to_owned();
+            #[cfg(not(target_os = "ios"))]
+            let init_script = {
+                use tauri_plugin_osi::OsiExt;
+                use tauri_plugin_osi_platform::OsiPlatformExt;
+                let vault_root = app.osi_platform().vault_root();
+                if std::env::var_os("OSI_PRIVACY_POLICY")
+                    .filter(|v| !v.is_empty())
+                    .is_none()
+                    && !vault_root.join(".osi").join("privacy.yaml").exists()
+                {
+                    let _ = tauri_plugin_osi_platform::settings::write_vault_privacy_strict_offline(
+                        &vault_root,
+                        app.osi_platform().strict_offline(),
+                    );
+                }
+                let strict_offline =
+                    app.osi().privacy_tier() == osi_core::privacy::PrivacyTier::StrictOffline;
+                desktop::hub_init_script(strict_offline)
+            };
+
             // Create main window programmatically with `initialization_script` so
             // `window.__OSI_HOST__` is guaranteed to exist BEFORE any studio script runs.
             if app.get_webview_window("main").is_none() {
@@ -179,19 +289,23 @@ pub fn run() {
                     "main",
                     WebviewUrl::App("index.html".into()),
                 )
-                .initialization_script(OSI_HOST_INIT_SCRIPT);
+                .initialization_script(&init_script);
+                #[cfg(not(target_os = "ios"))]
+                {
+                    wb = wb.on_navigation(|url| desktop::allow_main_window_navigation(url.as_str()));
+                }
                 #[cfg(not(mobile))]
                 {
                     wb = wb.title("Open Science Infra").inner_size(1194.0, 834.0);
                 }
                 wb.build()?;
             } else if let Some(win) = app.get_webview_window("main") {
-                let _ = win.eval(OSI_HOST_INIT_SCRIPT);
+                let _ = win.eval(&init_script);
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while building Open Science Infra iOS application");
+        .build(app_context())
+        .expect("error while building Open Science Infra application");
 
     app.run(|app_handle, event| {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -221,7 +335,7 @@ pub fn run() {
                     if let Ok(mut q) = app_handle.state::<PendingOpenFiles>().0.lock() {
                         q.push(ev.clone());
                     }
-                    let _ = app_handle.emit("osi:open-file", ev);
+                    let _ = app_handle.emit_to("main", "osi:open-file", ev);
                 }
             }
         }

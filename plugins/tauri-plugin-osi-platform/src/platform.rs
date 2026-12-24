@@ -46,6 +46,11 @@ impl PlatformCore {
     }
 
     pub fn strict_offline(&self) -> bool {
+        if let Some(from_vault) =
+            crate::settings::read_vault_privacy_strict_offline(self.vault.root())
+        {
+            return from_vault;
+        }
         self.settings
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -54,6 +59,7 @@ impl PlatformCore {
     }
 
     pub fn set_strict_offline(&self, enabled: bool) -> Result<bool> {
+        crate::settings::write_vault_privacy_strict_offline(self.vault.root(), enabled)?;
         self.settings
             .lock()
             .unwrap_or_else(|e| e.into_inner())

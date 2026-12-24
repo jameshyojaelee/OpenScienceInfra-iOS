@@ -7,7 +7,7 @@ import {
   type PickedFile,
 } from '@osi/mobile-kit';
 import { MOCK_HANDOFFS, MOCK_VAULT_FILES } from './mockData';
-import { baseName, extensionCandidates } from './routing';
+import { baseName, extensionCandidates, type LaunchOptions } from './routing';
 
 export type PlatformMode = 'native' | 'preview';
 
@@ -42,6 +42,43 @@ export interface HubPlatform {
 export function hasNativeBridge(): boolean {
   if (typeof window === 'undefined') return false;
   return Boolean(window.__TAURI__?.core?.invoke ?? window.__TAURI_INTERNALS__?.invoke);
+}
+
+/** True when running inside the OpenScienceInfra Desktop Tauri host (macOS/Windows/Linux). */
+export function isOsiDesktopHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.__OSI_HOST__;
+  if (!host) return false;
+  return (
+    host.platform === 'macos' ||
+    host.platform === 'windows' ||
+    host.platform === 'linux' ||
+    Boolean(host.capabilities?.isolatedWindow)
+  );
+}
+
+/**
+ * Launch any studio (installed in `~/.osi/apps/<slug>/` or bundled) inside its own isolated
+ * `studio-<slug>` desktop window. Desktop Hub MUST never navigate `main` to `/studios/<slug>/`.
+ */
+export async function invokeOpenDesktopStudioWindow(
+  slug: string,
+  options: LaunchOptions = {},
+): Promise<void> {
+  const invoke =
+    typeof window !== 'undefined'
+      ? (window.__TAURI_INTERNALS__?.invoke ?? window.__TAURI__?.core?.invoke)
+      : undefined;
+  if (!invoke) {
+    throw new Error('Desktop studio window launcher requires native Tauri IPC');
+  }
+  await invoke('osi_host_open_studio_window', {
+    slug,
+    appId: slug,
+    ...(options.filePath ? { filePath: options.filePath } : {}),
+    ...(options.handoffId ? { handoffId: options.handoffId } : {}),
+    ...(options.runId ? { runId: options.runId } : {}),
+  });
 }
 
 /** Wrap the async `listenOsiEvent` so callers get a synchronous unsubscribe. */
