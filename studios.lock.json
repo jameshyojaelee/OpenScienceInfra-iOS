@@ -66,10 +66,10 @@
       "discipline": "biology",
       "repoPath": "../smart-cell-counter",
       "repoUrl": "https://github.com/jameshyojaelee/CytoCount.git",
-      "gitCommit": "a4da2bd",
+      "gitCommit": "b331c9a",
       "distIosPath": "../smart-cell-counter/web",
       "staticWeb": true,
-      "version": "2.6.0",
+      "version": "2.7.0",
       "tagline": "On-device brightfield and fluorescence cell counting.",
       "replaces": "Countess 3 FL / manual hemocytometer clickers",
       "accentHex": "#34d399",
@@ -98,7 +98,7 @@
       "supportsApplePencil": false,
       "requiresCamera": true,
       "requiresVideoExport": false,
-      "bundleSha256": "29afe3745c05d0abee86e31e84648d7b4d2dbd3b2aa503a2c9b2030a344f850c"
+      "bundleSha256": "6e421990ad8d0f45d07007d312760b1d26be62753cbd6a34738aa49ca400eae6"
     },
     {
       "slug": "bondsmith",

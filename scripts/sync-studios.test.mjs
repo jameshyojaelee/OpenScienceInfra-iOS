@@ -73,7 +73,8 @@ test('P0-OSI-3: studios.lock.json pins gitCommit and 64-char bundleSha256 for al
     assert.match(s.bundleSha256, /^[0-9a-f]{64}$/, `${s.slug} missing bundleSha256`);
   }
   const cyto = lock.studios.find((s) => s.slug === 'cytocount');
-  assert.equal(cyto?.version, '2.6.0');
+  assert.equal(cyto?.version, '2.7.0');
+  assert.equal(cyto?.gitCommit, 'b331c9a');
 });
 
 test('P0-OSI-2 & P0-OSI-4: canonical .csv/.heic routing and CytoCount folder parity across JSON, JS, and Rust', () => {
@@ -189,7 +190,7 @@ test('M2.3: public/registry.json conforms to registry.v2 structure and sw.js v5 
   assert.equal(sigcurve.platforms['web-github-pages'].url, 'https://jameshyojaelee.github.io/SigCurve/');
 
   const sw = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/sw.js'), 'utf8');
-  assert.ok(sw.includes("const CACHE_NAME = 'osi-pwa-v5';"));
+  assert.ok(sw.includes("const CACHE_NAME = 'osi-pwa-v6';"));
   assert.ok(sw.includes("'/registry.json'"));
   assert.ok(sw.includes("https://bundles.openscienceinfra.com"));
 
