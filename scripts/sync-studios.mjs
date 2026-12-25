@@ -103,7 +103,7 @@ const FALLBACK_META = {
     supportedExtensions: [
       'pstash', 'dna', 'rna', 'prot', 'ftrs', 'gb', 'gbk', 'genbank', 'ape',
       'fa', 'fasta', 'fna', 'faa', 'fastq', 'fq', 'ab1', 'abi', 'scf', 'ztr',
-      'gff', 'gff3', 'xdna', 'embl', 'sbol',
+      'gff', 'gff3', 'xdna', 'embl', 'sbd', 'sbol', 'snapgene',
     ],
     handoffIn: ['application/vnd.pstash.construct+json'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/csv'],
@@ -127,9 +127,10 @@ const FALLBACK_META = {
     replaces: 'Image Lab, Imaris & HALO',
     accentHex: '#fbbf24',
     supportedExtensions: [
-      'tif', 'tiff', 'ome', 'czi', 'nd2', 'lif', 'svs', 'qptiff', 'dcm', 'nii',
-      'png', 'jpg', 'jpeg', 'dng', 'heic', 'heif',
-      'btf', 'gel', 'gif', 'lsm', 'oib', 'oir', 'roi', 'scn', 'vsi', 'zarr',
+      'tif', 'tiff', 'ome', 'czi', 'nd2', 'lif', 'svs', 'ndpi', 'mrxs', 'qptiff', 'dcm', 'nii',
+      'png', 'jpg', 'jpeg', 'bmp', 'dng', 'heic', 'heif',
+      'btf', 'gel', 'gif', 'ims', 'lsm', 'oib', 'oif', 'oir', 'roi', 'scn', 'vsi', 'zarr',
+      'pixelogy',
     ],
     handoffIn: ['image/tiff', 'image/png', 'image/heic'],
     handoffOut: ['text/csv', 'image/png', 'image/tiff', 'application/pdf'],
@@ -152,7 +153,10 @@ const FALLBACK_META = {
     tagline: 'Publication chemical CAD & 120fps Bruker 1D NMR',
     replaces: 'ChemDraw & MestReNova',
     accentHex: '#fb7185',
-    supportedExtensions: ['chem', 'chemz', 'mol', 'sdf', 'cdxml', 'cdx', 'jdx', 'dx', 'jcamp', 'fid'],
+    supportedExtensions: [
+      'chem', 'chemz', 'mol', 'mol2', 'sdf', 'smi', 'smiles', 'pdb', 'cif', 'mmcif', 'xyz',
+      'cdxml', 'cdx', 'jdx', 'dx', 'jcamp', 'fid', 'ser', 'mnova', 'bondsmith',
+    ],
     handoffIn: ['chemical/x-mdl-molfile', 'chemical/x-daylight-smiles'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/csv'],
     supportsApplePencil: true,
@@ -163,7 +167,7 @@ const FALLBACK_META = {
     tagline: 'Biostatistics, 43 curve models & publication graphing',
     replaces: 'GraphPad Prism & OriginPro',
     accentHex: '#60a5fa',
-    supportedExtensions: ['sigcurve', 'pzfx', 'prism', 'csv', 'tsv', 'xlsx', 'xls'],
+    supportedExtensions: ['sigcurve', 'pzfx', 'prism', 'csv', 'tsv', 'txt', 'xlsx', 'xls', 'sav'],
     handoffIn: ['application/x-prism-pzfx', 'text/csv', 'application/vnd.sigcurve.table+json'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'text/x-python', 'text/x-r'],
     supportsApplePencil: true,
@@ -174,7 +178,7 @@ const FALLBACK_META = {
     tagline: 'Scientific schematics, journal plates & 60fps animations',
     replaces: 'BioRender & Adobe Illustrator',
     accentHex: '#de7454',
-    supportedExtensions: ['figsmith', 'figsmithz', 'svg'],
+    supportedExtensions: ['figsmith', 'figsmithz', 'svg', 'pdf', 'eps', 'ai'],
     handoffIn: ['image/svg+xml', 'application/pdf', 'image/png', 'image/tiff'],
     handoffOut: ['image/svg+xml', 'application/pdf', 'video/mp4', 'image/gif'],
     supportsApplePencil: true,
@@ -194,12 +198,50 @@ export function validateStudioSlug(slug) {
 }
 
 /**
+ * Reject dotfiles (`.env`, `.git`, `.DS_Store`, etc.) and private key / secret files
+ * (`*private*`, `*keyset*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`) before copying into hub bundles.
+ */
+export function assertSafeBundleEntryName(name, relPath) {
+  if (name.startsWith('.')) {
+    throw new Error(
+      `Refusing to sync dotfile or hidden entry in studio bundle (fail-closed secret guard): ${relPath}`,
+    );
+  }
+  const lower = name.toLowerCase();
+  if (
+    lower.includes('private') ||
+    lower.includes('keyset') ||
+    lower.endsWith('.pem') ||
+    lower.endsWith('.key') ||
+    lower.endsWith('.p12') ||
+    lower.endsWith('.pfx')
+  ) {
+    throw new Error(
+      `Refusing to sync private key or secret file in studio bundle: ${relPath}`,
+    );
+  }
+}
+
+function assertNotSymlinkIfExists(targetPath, label = targetPath) {
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to follow symbolic link at ${label}`);
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+/**
  * Resolve `path.join(baseDir, slug)` and guarantee the target sits strictly inside `baseDir`
- * before any destructive `fs.rmSync` or file write can run.
+ * with zero symlink traversal on `baseDir` or `target` before any destructive `fs.rmSync` or write.
  */
 export function assertSafeTargetDir(baseDir, slug) {
   validateStudioSlug(slug);
   const resolvedBase = path.resolve(baseDir);
+  assertNotSymlinkIfExists(resolvedBase, resolvedBase);
   const resolvedTarget = path.resolve(resolvedBase, slug);
   const prefix = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
   if (!resolvedTarget.startsWith(prefix) || resolvedTarget === resolvedBase) {
@@ -207,6 +249,7 @@ export function assertSafeTargetDir(baseDir, slug) {
       `Refusing to touch target path outside studios root: ${resolvedTarget} (root: ${resolvedBase})`,
     );
   }
+  assertNotSymlinkIfExists(resolvedTarget, resolvedTarget);
   return resolvedTarget;
 }
 
@@ -309,18 +352,47 @@ export function computeDirectorySha256(dir) {
   return hash.digest('hex');
 }
 
-function copyDirRecursive(src, dest, skipRootFiles = null) {
-  fs.rmSync(dest, { recursive: true, force: true });
-  fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
-    if (skipRootFiles && skipRootFiles.has(entry.name)) continue;
-    const srcPath = path.join(src, entry.name);
-    const destPath = path.join(dest, entry.name);
-    if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, destPath);
-    } else if (entry.isFile()) {
-      fs.copyFileSync(srcPath, destPath);
-    }
+export function copyDirRecursive(src, dest, skipRootFiles = null) {
+  const srcStat = fs.lstatSync(src);
+  if (srcStat.isSymbolicLink() || !srcStat.isDirectory()) {
+    throw new Error(`Refusing to sync non-directory or symlink source: ${src}`);
+  }
+  const resolvedDest = path.resolve(dest);
+  assertNotSymlinkIfExists(path.dirname(resolvedDest), path.dirname(resolvedDest));
+  assertNotSymlinkIfExists(resolvedDest, resolvedDest);
+
+  fs.rmSync(resolvedDest, { recursive: true, force: true });
+  fs.mkdirSync(resolvedDest, { recursive: true });
+
+  try {
+    const walk = (currentSrc, currentDest, isRoot) => {
+      for (const entry of fs.readdirSync(currentSrc, { withFileTypes: true })) {
+        const srcPath = path.join(currentSrc, entry.name);
+        const relPath = path.relative(src, srcPath).split(path.sep).join('/');
+
+        const entryStat = fs.lstatSync(srcPath);
+        if (entry.isSymbolicLink() || entryStat.isSymbolicLink()) {
+          throw new Error(`Refusing to sync symlink in studio bundle: ${relPath}`);
+        }
+        assertSafeBundleEntryName(entry.name, relPath);
+
+        if (isRoot && skipRootFiles && skipRootFiles.has(entry.name)) continue;
+
+        const destPath = path.join(currentDest, entry.name);
+        if (entryStat.isDirectory()) {
+          fs.mkdirSync(destPath, { recursive: true });
+          walk(srcPath, destPath, false);
+        } else if (entryStat.isFile()) {
+          fs.copyFileSync(srcPath, destPath);
+        } else {
+          throw new Error(`Refusing to sync non-regular file in studio bundle: ${relPath}`);
+        }
+      }
+    };
+    walk(src, resolvedDest, true);
+  } catch (err) {
+    fs.rmSync(resolvedDest, { recursive: true, force: true });
+    throw err;
   }
 }
 
@@ -454,8 +526,17 @@ export function runSync({
 
   if (r2Decoupled) {
     // Ensure decoupled PWA build contains zero copied studio bundles or .part00 chunks
-    for (const entry of fs.readdirSync(paths.hubStudiosDir, { withFileTypes: true })) {
-      const target = path.join(paths.hubStudiosDir, entry.name);
+    const resolvedStudiosDir = path.resolve(paths.hubStudiosDir);
+    assertNotSymlinkIfExists(resolvedStudiosDir, resolvedStudiosDir);
+    const studiosPrefix = resolvedStudiosDir.endsWith(path.sep)
+      ? resolvedStudiosDir
+      : resolvedStudiosDir + path.sep;
+    for (const entry of fs.readdirSync(resolvedStudiosDir, { withFileTypes: true })) {
+      const target = path.resolve(resolvedStudiosDir, entry.name);
+      if (!target.startsWith(studiosPrefix) || target === resolvedStudiosDir) {
+        throw new Error(`Refusing to remove entry outside studios root: ${target}`);
+      }
+      assertNotSymlinkIfExists(target, target);
       fs.rmSync(target, { recursive: true, force: true });
     }
   }
@@ -499,6 +580,7 @@ export function runSync({
     let bundled = false;
     let manifest = null;
     let bundleSha256 = studio.bundleSha256 ?? null;
+    let sourceBundleSha256 = studio.sourceBundleSha256 ?? null;
 
     if (r2Decoupled) {
       if (!studio.version) {
@@ -522,6 +604,9 @@ export function runSync({
         path.relative(ROOT, manifestPath),
       );
       copyDirRecursive(distDir, targetDir);
+      // Compute raw source digest BEFORE PWA shim injection & asset chunking so
+      // `publish-r2-bundles.mjs --strict-parity` matches byte-for-byte with zero deadlock.
+      sourceBundleSha256 = computeDirectorySha256(targetDir);
       injectPwaShimIntoEntry(targetDir, manifest.entry || 'index.html');
       splitOversizedAssets(targetDir, studio.slug, chunkManifest);
       bundleSha256 = computeDirectorySha256(targetDir);
@@ -560,6 +645,7 @@ export function runSync({
         `studios.lock.json:${studio.slug}`,
       );
       copyDirRecursive(distDir, targetDir, STATIC_STUDIO_SKIP_ROOT_FILES);
+      sourceBundleSha256 = computeDirectorySha256(targetDir);
       injectPwaShimIntoEntry(targetDir, manifest.entry, true);
       splitOversizedAssets(targetDir, studio.slug, chunkManifest);
       bundleSha256 = computeDirectorySha256(targetDir);
@@ -587,6 +673,10 @@ export function runSync({
           studio.bundleSha256 = bundleSha256;
           lockChanged = true;
         }
+        if (sourceBundleSha256 && studio.sourceBundleSha256 !== sourceBundleSha256) {
+          studio.sourceBundleSha256 = sourceBundleSha256;
+          lockChanged = true;
+        }
         if (studio.version !== manifest.version) {
           studio.version = manifest.version;
           lockChanged = true;
@@ -608,8 +698,8 @@ export function runSync({
     seenPlugins.add(pluginName);
 
     const supportedExtensions = mergeUniqueExtensions(
-      manifest?.supportedExtensions ?? fallback.supportedExtensions,
-      studio.extraExtensions ?? fallback.supportedExtensions.filter((e) => e === 'heic' || e === 'heif'),
+      mergeUniqueExtensions(manifest?.supportedExtensions, fallback.supportedExtensions),
+      studio.extraExtensions,
     );
 
     // R2 serves the pinned release, which a local dist-ios/ build may be ahead of.
@@ -650,6 +740,7 @@ export function runSync({
       odrPacks: manifest?.odrPacks ?? studio.odrPacks ?? [],
       gitCommit: studio.gitCommit ?? null,
       bundleSha256,
+      ...(sourceBundleSha256 ? { sourceBundleSha256 } : {}),
       bundled,
     };
 

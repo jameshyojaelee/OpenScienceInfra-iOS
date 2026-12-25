@@ -608,3 +608,71 @@ test('P0-6: rejects symlink escape in outDir/bundles, 0644/symlinked private key
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Loop 11 P0-5 & P0-6: verifyR2Parity catches generated/disk bundle drift, and buildR2BundlesPackage matches sourceBundleSha256 + emits entrySha256', () => {
+  const { tmpRoot, repoRoot } = createIsolatedRepoFixture({ studios: [SYNTHETIC_STUDIOS[0]] });
+  try {
+    // 1. Drift in apps/hub/src/generated/studios.json MUST fail verifyR2Parity!
+    const genDir = path.join(repoRoot, 'apps', 'hub', 'src', 'generated');
+    const pubStudioDir = path.join(repoRoot, 'apps', 'hub', 'public', 'studios', 'sigcurve');
+    fs.mkdirSync(genDir, { recursive: true });
+    fs.mkdirSync(pubStudioDir, { recursive: true });
+    fs.writeFileSync(path.join(pubStudioDir, 'index.html'), '<h1>drifted</h1>');
+
+    const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'studios.lock.json'), 'utf8'));
+    fs.writeFileSync(
+      path.join(genDir, 'studios.json'),
+      JSON.stringify({
+        studios: [{ slug: 'sigcurve', version: '0.9.9', bundleSha256: 'e'.repeat(64) }],
+      }),
+    );
+    assert.throws(() => verifyR2Parity({ repoRoot }), /generated\/studios\.json version/);
+
+    // Fix generated/studios.json version + hash to match lock, leaving public/studios/sigcurve drifted on disk -> MUST fail!
+    fs.writeFileSync(
+      path.join(genDir, 'studios.json'),
+      JSON.stringify({
+        studios: [{ slug: 'sigcurve', version: lock.studios[0].version, bundleSha256: lock.studios[0].bundleSha256 }],
+      }),
+    );
+    assert.throws(() => verifyR2Parity({ repoRoot }), /public\/studios\/sigcurve disk sha256/);
+
+    // Remove local generated dir so we test sourceBundleSha256 strict-parity resolution cleanly
+    fs.rmSync(genDir, { recursive: true, force: true });
+    fs.rmSync(path.join(repoRoot, 'apps', 'hub', 'public', 'studios'), { recursive: true, force: true });
+
+    // 2. P0-6: Simulate a lockfile produced by `sync-studios.mjs --update-lock` where `bundleSha256`
+    // is post-PWA-shim-injection while `sourceBundleSha256` is the pre-shim raw dist-ios digest!
+    const rawDistSha = lock.studios[0].bundleSha256;
+    const postShimSha = 'd'.repeat(64);
+    lock.studios[0].sourceBundleSha256 = rawDistSha;
+    lock.studios[0].bundleSha256 = postShimSha;
+    fs.writeFileSync(path.join(repoRoot, 'studios.lock.json'), JSON.stringify(lock, null, 2));
+
+    const regPath = path.join(repoRoot, 'apps', 'hub', 'public', 'registry.json');
+    const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'));
+    reg.apps[0].manifestSha256 = postShimSha;
+    reg.apps[0].platforms['web-r2'].sha256 = postShimSha;
+    reg.apps[0].platforms['web-github-pages'].sha256 = postShimSha;
+    fs.writeFileSync(regPath, JSON.stringify(reg, null, 2));
+
+    const outDir = path.join(tmpRoot, 'out-source-parity');
+    const built = buildR2BundlesPackage({
+      repoRoot,
+      outDir,
+      seed: 'source-parity-seed',
+      strictParity: true,
+    });
+    assert.equal(built.uploadPlan.parityVerified, true);
+
+    // Emitted signed registry.json MUST include exact index.html `entrySha256` separate from directory `sha256`
+    const signedReg = JSON.parse(fs.readFileSync(path.join(outDir, 'registry.json'), 'utf8'));
+    const stagedIndexBytes = fs.readFileSync(path.join(outDir, 'bundles', 'sigcurve', '0.3.2', 'index.html'));
+    const expectedEntrySha = sha256Hex(stagedIndexBytes);
+    assert.equal(signedReg.apps[0].platforms['web-r2'].entrySha256, expectedEntrySha);
+    assert.equal(signedReg.apps[0].platforms['web-github-pages'].entrySha256, expectedEntrySha);
+    assert.notEqual(expectedEntrySha, signedReg.apps[0].platforms['web-r2'].sha256);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

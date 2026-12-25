@@ -467,17 +467,25 @@ function contentTypeForFile(filePath) {
 // -------------------------------------------------------------------------------------------------
 
 /**
- * Verify 1:1 metadata parity between `apps/hub/public/registry.json` (`web-wasm` studios)
- * and `studios.lock.json` using the exact R2 & GitHub Pages URL builders from `sync-studios.mjs`.
+ * Verify 1:1 metadata and local bundle parity across `apps/hub/public/registry.json` (`web-wasm` studios),
+ * `studios.lock.json`, and (when present on disk) `apps/hub/src/generated/studios.json` &
+ * `apps/hub/public/studios/<slug>/`.
  * Reads ONLY files inside `repoRoot` (never touches sibling repos).
  */
-export function verifyR2Parity({ repoRoot = REPO_ROOT } = {}) {
+export function verifyR2Parity({ repoRoot = REPO_ROOT, checkLocalBundles = true } = {}) {
   const publicRegistryPath = path.join(repoRoot, 'apps', 'hub', 'public', 'registry.json');
   const lockPath = path.join(repoRoot, 'studios.lock.json');
+  const generatedPath = path.join(repoRoot, 'apps', 'hub', 'src', 'generated', 'studios.json');
+  const publicStudiosDir = path.join(repoRoot, 'apps', 'hub', 'public', 'studios');
 
   const publicRegistry = JSON.parse(fs.readFileSync(publicRegistryPath, 'utf8'));
   const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+  const generated =
+    checkLocalBundles && fs.existsSync(generatedPath)
+      ? JSON.parse(fs.readFileSync(generatedPath, 'utf8'))
+      : null;
 
+  const SHA256_RE = /^[0-9a-f]{64}$/i;
   const webApps = (publicRegistry.apps ?? []).filter((a) => a.runtime === 'web-wasm');
   const registrySlugs = webApps.map((a) => a.id).sort();
   const lockSlugs = (lock.studios ?? []).map((s) => s.slug).sort();
@@ -530,6 +538,12 @@ export function verifyR2Parity({ repoRoot = REPO_ROOT } = {}) {
         `${app.id}: expected githubFallbackUrl ${expectedGithubFallbackUrl} != registry ${app.platforms?.['web-github-pages']?.url}`,
       );
     }
+    if (!SHA256_RE.test(String(pinned.bundleSha256 ?? ''))) {
+      mismatches.push(`${app.id}: lock bundleSha256 is not a valid 64-hex SHA-256`);
+    }
+    if (pinned.sourceBundleSha256 !== undefined && !SHA256_RE.test(String(pinned.sourceBundleSha256))) {
+      mismatches.push(`${app.id}: lock sourceBundleSha256 is not a valid 64-hex SHA-256`);
+    }
     if (pinned.bundleSha256 !== app.platforms?.['web-r2']?.sha256) {
       mismatches.push(`${app.id}: lock bundleSha256 != registry web-r2 sha256`);
     }
@@ -539,8 +553,48 @@ export function verifyR2Parity({ repoRoot = REPO_ROOT } = {}) {
     if (pinned.bundleSha256 !== app.manifestSha256) {
       mismatches.push(`${app.id}: lock bundleSha256 != registry manifestSha256`);
     }
+    const r2EntrySha = app.platforms?.['web-r2']?.entrySha256;
+    const ghEntrySha = app.platforms?.['web-github-pages']?.entrySha256;
+    if (r2EntrySha !== undefined && !SHA256_RE.test(String(r2EntrySha))) {
+      mismatches.push(`${app.id}: invalid registry web-r2 entrySha256`);
+    }
+    if (ghEntrySha !== undefined && !SHA256_RE.test(String(ghEntrySha))) {
+      mismatches.push(`${app.id}: invalid registry web-github-pages entrySha256`);
+    }
+    if (r2EntrySha && ghEntrySha && r2EntrySha !== ghEntrySha) {
+      mismatches.push(`${app.id}: registry web-r2 entrySha256 != web-github-pages entrySha256`);
+    }
     if (pinned.gitCommit !== app.provenance?.commit) {
       mismatches.push(`${app.id}: lock gitCommit ${pinned.gitCommit} != registry commit ${app.provenance?.commit}`);
+    }
+
+    if (generated) {
+      const genEntry = (generated.studios ?? []).find((s) => s.slug === app.id);
+      if (!genEntry) {
+        mismatches.push(`${app.id}: missing from apps/hub/src/generated/studios.json`);
+      } else {
+        if (genEntry.version !== pinned.version) {
+          mismatches.push(
+            `${app.id}: generated/studios.json version ${genEntry.version} != lock ${pinned.version}`,
+          );
+        }
+        if (genEntry.bundleSha256 !== pinned.bundleSha256) {
+          mismatches.push(
+            `${app.id}: generated/studios.json bundleSha256 ${String(genEntry.bundleSha256).slice(0, 12)} != lock ${String(pinned.bundleSha256).slice(0, 12)}`,
+          );
+        }
+      }
+      if (generated.deliveryMode !== 'r2-lazy') {
+        const pubStudioDir = path.join(publicStudiosDir, app.id);
+        if (fs.existsSync(pubStudioDir)) {
+          const diskSha = computeDirectorySha256(pubStudioDir);
+          if (diskSha !== pinned.bundleSha256) {
+            mismatches.push(
+              `${app.id}: apps/hub/public/studios/${app.id} disk sha256 ${diskSha.slice(0, 12)} != lock ${String(pinned.bundleSha256).slice(0, 12)}`,
+            );
+          }
+        }
+      }
     }
 
     studios.push({
@@ -550,6 +604,7 @@ export function verifyR2Parity({ repoRoot = REPO_ROOT } = {}) {
       r2EntryUrl: expectedR2EntryUrl,
       githubFallbackUrl: expectedGithubFallbackUrl,
       bundleSha256: pinned.bundleSha256,
+      sourceBundleSha256: pinned.sourceBundleSha256 ?? null,
       gitCommit: pinned.gitCommit,
       distIosPath: path.resolve(repoRoot, pinned.distIosPath),
       staticWeb: Boolean(pinned.staticWeb),
@@ -720,6 +775,7 @@ export function buildR2BundlesPackage({
     let fileCount = 0;
     let totalBytes = 0;
     let stagedDirectorySha256 = null;
+    let stagedEntrySha256 = null;
 
     if (stageBundles && exists) {
       const relFiles = stageStudioDirectory(
@@ -735,6 +791,9 @@ export function buildR2BundlesPackage({
         const bytes = fs.readFileSync(absPath);
         const key = `${studio.slug}/${studio.version}/${rel}`;
         const digest = sha256Hex(bytes);
+        if (rel === studio.entryFile) {
+          stagedEntrySha256 = digest;
+        }
         fileCount += 1;
         totalBytes += bytes.length;
 
@@ -764,14 +823,17 @@ export function buildR2BundlesPackage({
     // `<slug>/<version>/index.html` TUF target using the directory hash `bundleSha256`.
     // Only files whose exact bytes were hashed are signed in TUF `targets.json`.
 
+    // Match raw staged directory hash against `sourceBundleSha256` (computed by `sync-studios.mjs`
+    // BEFORE PWA shim injection & chunking) or legacy `bundleSha256`.
+    const expectedStageSha = studio.sourceBundleSha256 ?? studio.bundleSha256;
     const digestMatchesLock = Boolean(
       stagedDirectorySha256 &&
-        studio.bundleSha256 &&
-        stagedDirectorySha256 === studio.bundleSha256,
+        expectedStageSha &&
+        stagedDirectorySha256 === expectedStageSha,
     );
     if (!digestMatchesLock) {
       parityMismatches.push(
-        `${studio.slug}@${studio.version}: lock=${studio.bundleSha256} vs staged=${stagedDirectorySha256 ?? 'unstaged'}`,
+        `${studio.slug}@${studio.version}: lock=${expectedStageSha} vs staged=${stagedDirectorySha256 ?? 'unstaged'}`,
       );
     }
 
@@ -781,7 +843,9 @@ export function buildR2BundlesPackage({
       r2EntryUrl: studio.r2EntryUrl,
       githubFallbackUrl: studio.githubFallbackUrl,
       lockBundleSha256: studio.bundleSha256,
+      lockSourceBundleSha256: studio.sourceBundleSha256,
       stagedDirectorySha256,
+      stagedEntrySha256,
       digestMatchesLock,
       stagedFiles: fileCount,
       totalBytes,
@@ -827,10 +891,28 @@ export function buildR2BundlesPackage({
   const isRevoked = (id, ver) =>
     revokedList.some((r) => r.appId === id && (!r.appVersion || r.appVersion === '*' || r.appVersion === ver));
 
-  const apps = parity.publicRegistry.apps.map((app) => ({
-    ...app,
-    revoked: Boolean(app.revoked) || isRevoked(app.id, app.version),
-  }));
+  const entryShaBySlug = new Map(
+    studioSummaries.filter((s) => s.stagedEntrySha256).map((s) => [s.slug, s.stagedEntrySha256]),
+  );
+  const apps = parity.publicRegistry.apps.map((app) => {
+    const entrySha256 = entryShaBySlug.get(app.id);
+    const platforms = entrySha256
+      ? {
+          ...app.platforms,
+          ...(app.platforms?.['web-r2']
+            ? { 'web-r2': { ...app.platforms['web-r2'], entrySha256 } }
+            : {}),
+          ...(app.platforms?.['web-github-pages']
+            ? { 'web-github-pages': { ...app.platforms['web-github-pages'], entrySha256 } }
+            : {}),
+        }
+      : app.platforms;
+    return {
+      ...app,
+      platforms,
+      revoked: Boolean(app.revoked) || isRevoked(app.id, app.version),
+    };
+  });
 
   const registryTargetsBytes = Buffer.from(
     canonicalJson({ targetsVersion: version, expiresIso: targetsExpiresIso, apps }),

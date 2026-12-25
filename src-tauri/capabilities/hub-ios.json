@@ -1,5 +1,4 @@
 {
-  "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "hub-shell-ios",
   "description": "Hub-shell-only iOS capability granting osi-platform:hub (allow-set-strict-offline) exclusively to the Hub (`main`) window. Runtime URL isolation in tauri-plugin-osi-platform further blocks any /studios/<slug>/ page from invoking set_strict_offline.",
   "platforms": ["iOS"],

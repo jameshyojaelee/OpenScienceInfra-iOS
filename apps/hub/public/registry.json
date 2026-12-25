@@ -238,7 +238,7 @@
       "runtime": "native-sidecar",
       "description": "Native RDKit conformer, substructure, and 1D NMR engine for Desktop.",
       "tags": ["tier-1", "native-sidecar", "chemistry", "rdkit", "desktop"],
-      "minHostVersion": "0.2.0",
+      "minHostVersion": "0.1.0",
       "platforms": {
         "darwin-arm64": {
           "url": "https://bundles.openscienceinfra.com/rdkit-sidecar/1.0.0/rdkit-sidecar-darwin-arm64.tar.gz",
@@ -269,7 +269,7 @@
       "runtime": "uv-python",
       "description": "Wet-lab analysis tools for qPCR, gel quantification, TapeStation QC, and cell counts.",
       "tags": ["tier-2", "uv-python", "auto-ui", "qpcr", "gel-quant", "tapestation"],
-      "minHostVersion": "0.2.0",
+      "minHostVersion": "0.1.0",
       "platforms": {
         "any-python": {
           "url": "https://bundles.openscienceinfra.com/lab-skills/0.1.0/lab-skills-0.1.0.tar.gz",

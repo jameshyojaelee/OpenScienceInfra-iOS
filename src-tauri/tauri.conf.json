@@ -13,7 +13,7 @@
     "withGlobalTauri": false,
     "windows": [],
     "security": {
-      "csp": "default-src 'self' tauri://localhost https://tauri.localhost; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; media-src 'self' blob: data:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost"
+      "csp": "default-src 'self' tauri://localhost https://tauri.localhost; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; frame-src 'none'; form-action 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: osiapp: http://osiapp.localhost https://osiapp.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; media-src 'self' blob: data:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost osiapp: http://osiapp.localhost https://osiapp.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost"
     }
   },
   "bundle": {
@@ -26,11 +26,80 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": [
+      "PrivacyInfo.xcprivacy"
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "pstash", "dna", "rna", "prot", "ftrs", "gb", "gbk", "genbank", "ape",
+          "fasta", "fa", "fna", "faa", "fastq", "fq", "ab1", "abi", "scf", "ztr",
+          "gff", "gff3", "xdna", "embl", "sbd", "sbol", "snapgene"
+        ],
+        "name": "pStash Molecular Biology Document",
+        "description": "Plasmid maps, sequence files, and Sanger traces",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["fcs", "lmd", "acs", "wsp", "xit", "xml", "flowcyto"],
+        "name": "FlowCyto Cytometry Document",
+        "description": "Flow, spectral, and mass cytometry workspaces and FCS files",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "tif", "tiff", "btf", "ome", "czi", "nd2", "lif", "scn", "lsm", "ims",
+          "oir", "oif", "vsi", "oib", "svs", "ndpi", "mrxs", "qptiff", "gel",
+          "dcm", "nii", "dng", "png", "jpg", "jpeg", "bmp", "gif", "zarr", "roi",
+          "heic", "heif", "pixelogy"
+        ],
+        "name": "Pixelogy Bio-Imaging Document",
+        "description": "Microscopy stacks, blots, gels, and whole-slide images",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "chemz", "chem", "cdx", "cdxml", "mol", "mol2", "sdf", "smi", "smiles",
+          "pdb", "cif", "mmcif", "xyz", "jdx", "dx", "jcamp", "fid", "ser",
+          "mnova", "bondsmith"
+        ],
+        "name": "BondSmith Chemistry & NMR Document",
+        "description": "Chemical structures, crystallography, and 1D NMR spectra",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["sigcurve", "pzfx", "prism", "csv", "tsv", "txt", "xlsx", "xls", "sav"],
+        "name": "SigCurve Biostatistics Document",
+        "description": "Dose-response tables, Prism files, and statistical datasets",
+        "role": "Editor",
+        "rank": "Alternate"
+      },
+      {
+        "ext": ["figsmith", "figsmithz", "svg", "pdf", "eps", "ai"],
+        "name": "FigSmith Scientific Figure Document",
+        "description": "Multi-panel manuscript figures and vector schematics",
+        "role": "Editor",
+        "rank": "Alternate"
+      }
+    ],
     "category": "Education",
     "shortDescription": "Open infrastructure for all of science — offline-first scientific studios in one unified app.",
     "copyright": "MIT License - Open Science Infra",
+    "macOS": {
+      "minimumSystemVersion": "13.0",
+      "hardenedRuntime": true,
+      "infoPlist": "macos/Info.plist",
+      "files": {
+        "Resources/PrivacyInfo.xcprivacy": "PrivacyInfo.xcprivacy"
+      }
+    },
     "iOS": {
-      "minimumSystemVersion": "16.0"
+      "minimumSystemVersion": "16.0",
+      "infoPlist": "ios/Info.plist.template"
     }
   }
 }

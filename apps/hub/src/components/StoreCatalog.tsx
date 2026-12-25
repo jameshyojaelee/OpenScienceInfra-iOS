@@ -20,6 +20,7 @@ import {
 } from '@osi/mobile-kit';
 import {
   DEFAULT_R2_REGISTRY,
+  getAppAccentHex,
   getAppDisplayName,
   getAppRuntimeLane,
   loadVerifiedRegistry,
@@ -443,7 +444,7 @@ export function StoreCatalog({
           const busy = busyAppId === app.id;
           const displayName = getAppDisplayName(app);
           const matchedStudio = findStudio(STUDIOS, app.id);
-          const accent = sanitizeStoreAccentHex(matchedStudio?.accentHex ?? app.accentHex);
+          const accent = sanitizeStoreAccentHex(matchedStudio?.accentHex ?? getAppAccentHex(app));
           const isRevoked = Boolean(app.revoked);
           let resolution: { url: string; desktopDeepLink: string };
           try {

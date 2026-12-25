@@ -5,9 +5,9 @@
   <key>CFBundleDisplayName</key>
   <string>Open Science Infra</string>
   <key>UIFileSharingEnabled</key>
-  <true/>
+  <false/>
   <key>LSSupportsOpeningDocumentsInPlace</key>
-  <true/>
+  <false/>
   <key>UIApplicationSupportsMultipleScenes</key>
   <true/>
   <key>CADisableMinimumFrameDurationOnPhone</key>
@@ -29,6 +29,7 @@
         <string>pstash</string>
         <string>flowcyto</string>
         <string>pixelogy</string>
+        <string>cytocount</string>
         <string>bondsmith</string>
         <string>sigcurve</string>
         <string>figsmith</string>
@@ -48,11 +49,116 @@
         <string>public.item</string>
         <string>public.svg-image</string>
         <string>public.tiff</string>
+        <string>public.png</string>
+        <string>public.jpeg</string>
+        <string>public.heic</string>
         <string>public.comma-separated-values-text</string>
+        <string>public.tab-separated-values-text</string>
         <string>public.json</string>
         <string>public.xml</string>
         <string>public.folder</string>
+        <string>com.openscienceinfra.fcs</string>
+        <string>com.openscienceinfra.dna</string>
+        <string>com.openscienceinfra.svs</string>
+        <string>com.openscienceinfra.czi</string>
+        <string>com.openscienceinfra.chemz</string>
+        <string>com.openscienceinfra.pzfx</string>
+        <string>com.openscienceinfra.figsmith</string>
       </array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.fcs</string>
+      <key>UTTypeDescription</key>
+      <string>Flow Cytometry Standard (FCS)</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>fcs</string><string>lmd</string><string>wsp</string><string>flowcyto</string><string>acs</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.dna</string>
+      <key>UTTypeDescription</key>
+      <string>Molecular Biology Sequence / Plasmid</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>pstash</string><string>dna</string><string>gb</string><string>gbk</string><string>ab1</string><string>fasta</string><string>fastq</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.svs</string>
+      <key>UTTypeDescription</key>
+      <string>Whole-Slide Pathology / Clinical Imaging</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>svs</string><string>scn</string><string>ndpi</string><string>mrxs</string><string>qptiff</string><string>dcm</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.czi</string>
+      <key>UTTypeDescription</key>
+      <string>Microscopy Image Stack</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>czi</string><string>nd2</string><string>lif</string><string>lsm</string><string>ome</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.chemz</string>
+      <key>UTTypeDescription</key>
+      <string>Chemical Structure / NMR Document</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>chemz</string><string>chem</string><string>mol</string><string>sdf</string><string>cdxml</string><string>jdx</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.pzfx</string>
+      <key>UTTypeDescription</key>
+      <string>Biostatistics Project / Table</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>sigcurve</string><string>pzfx</string><string>prism</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.openscienceinfra.figsmith</string>
+      <key>UTTypeDescription</key>
+      <string>Scientific Figure Plate</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>figsmith</string><string>figsmithz</string></array>
+      </dict>
     </dict>
   </array>
 </dict>

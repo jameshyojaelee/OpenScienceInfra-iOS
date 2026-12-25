@@ -1,16 +1,11 @@
 {
-  "$schema": "../gen/schemas/mobile-schema.json",
+  "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Studio-safe capability for mounted studio views (intentionally omits osi-platform:hub / allow-set-strict-offline)",
+  "description": "Least-privilege desktop default capability for the Hub (`main`) window. Studio native plugins are NEVER granted to desktop `main` (isolated `studio-<slug>` windows receive per-studio dynamic capabilities instead).",
+  "platforms": ["macOS", "windows", "linux"],
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "osi-platform:default",
-    "pstash:default",
-    "flowcyto:default",
-    "pixelogy:default",
-    "bondsmith:default",
-    "sigcurve:default",
-    "figsmith:default"
+    "osi-platform:default"
   ]
 }

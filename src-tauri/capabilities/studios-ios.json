@@ -1,0 +1,16 @@
+{
+  "identifier": "studios-ios",
+  "description": "iOS-only studio capability for mounted studio views inside the shared WKWebView (`main`); intentionally omits osi-platform:hub / allow-set-strict-offline.",
+  "platforms": ["iOS"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "osi-platform:default",
+    "pstash:default",
+    "flowcyto:default",
+    "pixelogy:default",
+    "bondsmith:default",
+    "sigcurve:default",
+    "figsmith:default"
+  ]
+}

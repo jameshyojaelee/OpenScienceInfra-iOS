@@ -399,13 +399,33 @@ type DesignEdits = Parameters<typeof confirmDesign>[1];
 /** `onConfirm` throws when the design has a problem. */
 function DesignPanel({ run, onConfirm, onUnblind }: { run: HubRun; onConfirm: (edits: DesignEdits) => void; onUnblind: () => void }) {
   const confirmed = isDesignConfirmed(run);
+  const buildDraftSamples = (target: HubRun): DesignSampleV1[] =>
+    target.items.map(
+      (i) =>
+        target.design?.samples.find((s) => s.sampleId === i.sampleId) ?? {
+          sampleId: i.sampleId,
+          unitId: '',
+          condition: '',
+          role: 'test',
+        },
+    );
   const [unit, setUnit] = useState(run.design?.experimentalUnit ?? 'sample');
   const [relation, setRelation] = useState(run.design?.unitVsCondition ?? 'nested');
-  const [samples, setSamples] = useState<DesignSampleV1[]>(() =>
-    run.items.map((i) => run.design?.samples.find((s) => s.sampleId === i.sampleId) ?? { sampleId: i.sampleId, unitId: '', condition: '', role: 'test' }),
-  );
+  const [samples, setSamples] = useState<DesignSampleV1[]>(() => buildDraftSamples(run));
   const [tableOpen, setTableOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const prevDesignRef = useRef(run.design);
+  const prevItemIdsRef = useRef(run.items.map((i) => i.sampleId).join(','));
+  useEffect(() => {
+    const nextItemIds = run.items.map((i) => i.sampleId).join(',');
+    if (prevDesignRef.current !== run.design || prevItemIdsRef.current !== nextItemIds) {
+      prevDesignRef.current = run.design;
+      prevItemIdsRef.current = nextItemIds;
+      setUnit(run.design?.experimentalUnit ?? 'sample');
+      setRelation(run.design?.unitVsCondition ?? 'nested');
+      setSamples(buildDraftSamples(run));
+    }
+  }, [run]);
   const blockers = unblindBlockers(run);
   const blinded = isBlinded(run);
   const units = countUnits(run);
@@ -481,7 +501,12 @@ function DesignPanel({ run, onConfirm, onUnblind }: { run: HubRun; onConfirm: (e
                 </thead>
                 <tbody>
                   {byFile.map((item) => {
-                    const row = samples.find((s) => s.sampleId === item.sampleId)!;
+                    const row = samples.find((s) => s.sampleId === item.sampleId) ?? {
+                      sampleId: item.sampleId,
+                      unitId: '',
+                      condition: '',
+                      role: 'test' as const,
+                    };
                     return (
                       <tr key={item.artifactId}>
                         <th scope="row" className="max-w-52 truncate pr-3 font-normal text-ink">{item.fileName}</th>
@@ -564,6 +589,7 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
   const prevRunId = useRef(run.runId);
   const undoStackRef = useRef<ReviewUndoEntry[]>([]);
   const saving = useRef(new Set<string>());
+  const multiSampleLockRef = useRef(false);
   const grid = useRef<HTMLUListElement>(null);
   useEffect(() => {
     latest.current = run;
@@ -612,18 +638,27 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
 
   useEffect(() => {
     if (step === 4) update(drawSpotChecks);
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, run.qcComplete, run.spotCheckIds, run.items, run.reviews.length]);
 
-  /** Saves the review first, and changes the run only when that worked. */
+  /** Saves the review first, and changes the run only when that worked. Locks all affected samples and serializes multi-sample ops. */
   const record = async (
     sampleId: string,
     decision: ReviewDecision,
     reason: string,
     then: (current: HubRun) => HubRun = (r) => r,
     affectedIds: readonly string[] = [sampleId],
+    holdRunLock = false,
   ): Promise<boolean> => {
-    if (saving.current.has(sampleId)) return false;
-    saving.current.add(sampleId);
+    const lockIds = affectedIds.length > 0 ? affectedIds : [sampleId];
+    if (!holdRunLock) {
+      if (multiSampleLockRef.current) return false;
+      if (lockIds.length > 1 && saving.current.size > 0) return false;
+      if (lockIds.some((id) => saving.current.has(id))) return false;
+    }
+    for (const id of lockIds) saving.current.add(id);
+    const acquiredRunLock = !holdRunLock && lockIds.length > 1;
+    if (acquiredRunLock) multiSampleLockRef.current = true;
     try {
       const review = buildReviewRecordV1({
         artifactId: findItem(latest.current, sampleId).artifactId,
@@ -642,7 +677,7 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
       const undoEntry: ReviewUndoEntry = {
         focusSampleId: sampleId,
         reviewId: review.record.reviewId,
-        previousItems: affectedIds.map((id) => ({ sampleId: id, item: findItem(beforeCommit, id) })),
+        previousItems: lockIds.map((id) => ({ sampleId: id, item: findItem(beforeCommit, id) })),
         previousSpotCheckIds: beforeCommit.spotCheckIds,
         previousConfirmedSpotCheckIds: beforeCommit.confirmedSpotCheckIds,
       };
@@ -656,7 +691,8 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
       setError(messageOf(e));
       return false;
     } finally {
-      saving.current.delete(sampleId);
+      for (const id of lockIds) saving.current.delete(id);
+      if (acquiredRunLock) multiSampleLockRef.current = false;
     }
   };
 
@@ -671,8 +707,21 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
     setRecomputing(true);
     try {
       const updates = await onRecompute(started, sampleIds);
+      const appliedIds = sampleIds.filter((id) => findItem(latest.current, id).params === findItem(started, id).params);
       // Skip samples whose settings changed again while the engine was running.
-      update((r) => markRecomputed(r, sampleIds.filter((id) => findItem(r, id).params === findItem(started, id).params), updates));
+      update((r) => markRecomputed(r, appliedIds, updates));
+      // When engine recompute delivered fresh metrics/flags/thumbnails, invalidate overlapping undo snapshots
+      // so stale pre-recompute metrics cannot overwrite newly computed engine results.
+      if (updates && Object.keys(updates).length > 0 && appliedIds.length > 0) {
+        const appliedSet = new Set(appliedIds);
+        const filtered = undoStackRef.current.filter(
+          (entry) => !entry.previousItems.some((p) => appliedSet.has(p.sampleId)),
+        );
+        if (filtered.length !== undoStackRef.current.length) {
+          undoStackRef.current = filtered;
+          setUndoStack(filtered);
+        }
+      }
     } catch {
       setError('New results could not be computed. The samples stay open until this works.');
     } finally {
@@ -681,19 +730,26 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
   };
 
   const applyFix = async (sampleId: string, params: Record<string, ParamValue>, scope: ReapplyScope) => {
-    const { changes, affectedIds, summary } = previewTemplateReapply(latest.current, { sampleId, params }, scope);
-    setDialog(null);
-    const reason = `Settings changed: ${changes.map((c) => `${c.key} ${c.from} to ${c.to}`).join(', ')}. ${summary}`;
-    if (
-      await record(
-        sampleId,
-        'needs_revision',
-        reason,
-        (r) => applyTemplateReapply(r, { sampleId, params }, scope),
-        affectedIds,
-      )
-    ) {
-      await recompute(affectedIds);
+    if (multiSampleLockRef.current || saving.current.size > 0) return;
+    multiSampleLockRef.current = true;
+    try {
+      const { changes, affectedIds, summary } = previewTemplateReapply(latest.current, { sampleId, params }, scope);
+      setDialog(null);
+      const reason = `Settings changed: ${changes.map((c) => `${c.key} ${c.from} to ${c.to}`).join(', ')}. ${summary}`;
+      if (
+        await record(
+          sampleId,
+          'needs_revision',
+          reason,
+          (r) => applyTemplateReapply(r, { sampleId, params }, scope),
+          affectedIds,
+          true,
+        )
+      ) {
+        await recompute(affectedIds);
+      }
+    } finally {
+      multiSampleLockRef.current = false;
     }
   };
 
@@ -744,47 +800,77 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
     advanceFrom(sampleId, priorVisible);
   };
 
-  const undoLastReview = () => {
+  const undoLastReview = async () => {
     if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
-    if (saving.current.size > 0 || recomputing) return;
+    if (multiSampleLockRef.current || saving.current.size > 0 || recomputing) return;
     const stack = undoStackRef.current;
     if (stack.length === 0) return;
-    const entry = stack[stack.length - 1]!;
-    const remaining = stack.slice(0, -1);
-    undoStackRef.current = remaining;
-    setUndoStack(remaining);
-    update((current) => {
-      const prevMap = new Map(entry.previousItems.map((p) => [p.sampleId, p.item]));
-      const items = current.items.map((it) => prevMap.get(it.sampleId) ?? it);
-      const reviews = current.reviews.filter((r) => r.reviewId !== entry.reviewId);
-      const restoredBase: HubRun = { ...current, items, reviews };
-      const hasOpenTriage = qcProgress(restoredBase).openTriage > 0;
-      const invalidatesSpotChecks =
-        hasOpenTriage ||
-        Boolean(
-          current.spotCheckIds?.some((id) => {
-            if (!prevMap.has(id)) return false;
-            const it = items.find((x) => x.sampleId === id);
-            return (
-              !it ||
-              it.recomputePending ||
-              !(it.decision === 'approved' || (it.decision === 'pending' && it.flags.length === 0))
-            );
-          }),
+    multiSampleLockRef.current = true;
+    try {
+      const entry = stack[stack.length - 1]!;
+      const currentSnapshot = latest.current;
+      const prevFocusItem = entry.previousItems.find((p) => p.sampleId === entry.focusSampleId)?.item;
+      const compensatingDecision: ReviewDecision =
+        prevFocusItem && prevFocusItem.decision !== 'pending' ? prevFocusItem.decision : 'needs_revision';
+      const compensatingReason =
+        prevFocusItem && prevFocusItem.decision !== 'pending'
+          ? prevFocusItem.decisionReason || 'Reverted to prior decision during open QC'
+          : 'Reverted prior decision during open QC';
+      const compensatingReview = buildReviewRecordV1({
+        artifactId: findItem(currentSnapshot, entry.focusSampleId).artifactId,
+        decision: compensatingDecision,
+        reason: compensatingReason,
+        blindedAtReview: isBlinded(currentSnapshot),
+        supersedesReviewId: entry.reviewId,
+      });
+      try {
+        await onRecordReview(compensatingReview);
+      } catch {
+        throw new Error(
+          `The retraction of ${sampleLabel(currentSnapshot, entry.focusSampleId)} could not be saved, so nothing changed. Try again.`,
         );
-      return {
-        ...restoredBase,
-        spotCheckIds: invalidatesSpotChecks ? null : (current.spotCheckIds ?? entry.previousSpotCheckIds),
-        confirmedSpotCheckIds: invalidatesSpotChecks
-          ? []
-          : current.confirmedSpotCheckIds.filter(
-              (id) => !prevMap.has(id) || entry.previousConfirmedSpotCheckIds.includes(id),
-            ),
-      };
-    });
-    setError(null);
-    setActiveSampleId(entry.focusSampleId);
-    focusCard(entry.focusSampleId);
+      }
+      const remaining = stack.slice(0, -1);
+      undoStackRef.current = remaining;
+      setUndoStack(remaining);
+      update((current) => {
+        const prevMap = new Map(entry.previousItems.map((p) => [p.sampleId, p.item]));
+        const items = current.items.map((it) => prevMap.get(it.sampleId) ?? it);
+        // Strictly append-only review trail: never delete an already-persisted Vault reviewId.
+        const reviews = [...current.reviews, compensatingReview.record];
+        const restoredBase: HubRun = { ...current, items, reviews };
+        const hasOpenTriage = qcProgress(restoredBase).openTriage > 0;
+        const invalidatesSpotChecks =
+          hasOpenTriage ||
+          Boolean(
+            current.spotCheckIds?.some((id) => {
+              if (!prevMap.has(id)) return false;
+              const it = items.find((x) => x.sampleId === id);
+              return (
+                !it ||
+                it.recomputePending ||
+                !(it.decision === 'approved' || (it.decision === 'pending' && it.flags.length === 0))
+              );
+            }),
+          );
+        return {
+          ...restoredBase,
+          spotCheckIds: invalidatesSpotChecks ? null : (current.spotCheckIds ?? entry.previousSpotCheckIds),
+          confirmedSpotCheckIds: invalidatesSpotChecks
+            ? []
+            : current.confirmedSpotCheckIds.filter(
+                (id) => !prevMap.has(id) || entry.previousConfirmedSpotCheckIds.includes(id),
+              ),
+        };
+      });
+      setError(null);
+      setActiveSampleId(entry.focusSampleId);
+      focusCard(entry.focusSampleId);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      multiSampleLockRef.current = false;
+    }
   };
 
   const handleExportAudit = async () => {
@@ -814,9 +900,18 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
     }
   };
 
+  const isStrictOfflineAudit =
+    Boolean(run.clinicalStrictOffline) || run.privacyTier === 'strict_offline';
+
   const handleCopyAudit = async () => {
+    const current = latest.current;
+    if (current.clinicalStrictOffline || current.privacyTier === 'strict_offline') {
+      setAuditCopyState('failed');
+      setError('Clipboard copy is disabled in Strict Offline Mode. Use Export QC Audit JSON to save locally.');
+      return;
+    }
     try {
-      const json = buildContactSheetAuditJson(latest.current);
+      const json = buildContactSheetAuditJson(current);
       await navigator.clipboard.writeText(json);
       setAuditCopyState('copied');
     } catch {
@@ -824,72 +919,86 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
     }
   };
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.repeat) return;
-      if (dialog !== null || document.querySelector('[role="dialog"][aria-modal="true"]') !== null) {
-        return;
-      }
-      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) {
-        return;
-      }
+  const keyDownHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyDownHandlerRef.current = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing || e.repeat) return;
+    if (dialog !== null || document.querySelector('[role="dialog"][aria-modal="true"]') !== null) {
+      return;
+    }
+    if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) {
+      return;
+    }
 
-      const lower = e.key.toLowerCase();
-      const isModUndo = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && lower === 'z';
-      const isPlainKey = !e.metaKey && !e.ctrlKey && !e.altKey;
+    const active = document.activeElement;
+    const isInteractiveOutsideGrid =
+      active instanceof Element &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      active.closest('[data-testid="contact-grid"]') === null &&
+      active.closest(
+        'button, a, summary, [role="button"], [role="switch"], [role="menuitem"], [role="tab"], [role="checkbox"], [role="radio"]',
+      ) !== null;
 
-      if (isModUndo || (isPlainKey && lower === 'u')) {
-        if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
-        if (undoStackRef.current.length === 0) return;
-        e.preventDefault();
-        undoLastReview();
-        return;
-      }
+    const lower = e.key.toLowerCase();
+    const isModUndo = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && lower === 'z';
+    const isPlainKey = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
 
-      if (!isPlainKey) return;
-      if (step !== 2 && step !== 3) return;
-      if (visible.length === 0) return;
-
-      const cardEl = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-card-number]') : null;
-      const cardNum = cardEl?.getAttribute('data-card-number') ?? null;
-      const fromCard = cardNum ? visible.find((s) => cardNumber(s.label) === cardNum)?.item.sampleId : undefined;
-      const targetId = fromCard ?? currentActiveSampleId ?? visible[0]?.item.sampleId;
-      if (!targetId) return;
-
-      const isNext = (e.key === 'ArrowRight' && !e.shiftKey) || lower === 'j';
-      const isPrev = (e.key === 'ArrowLeft' && !e.shiftKey) || lower === 'k';
-      if (isNext || isPrev) {
-        e.preventDefault();
-        const at = Math.max(0, visible.findIndex((s) => s.item.sampleId === targetId));
-        const nextIdx = Math.max(0, Math.min(visible.length - 1, at + (isNext ? 1 : -1)));
-        const nextSample = visible[nextIdx];
-        if (nextSample) {
-          setActiveSampleId(nextSample.item.sampleId);
-          focusCard(nextSample.item.sampleId);
-        }
-        return;
-      }
-
+    if (isModUndo || (isPlainKey && lower === 'u')) {
+      if (isInteractiveOutsideGrid && !isModUndo) return;
       if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
+      if (undoStackRef.current.length === 0) return;
+      e.preventDefault();
+      void undoLastReview();
+      return;
+    }
 
-      if (lower === 'p' || lower === 'a') {
-        e.preventDefault();
-        setActiveSampleId(targetId);
-        void accept(targetId);
-      } else if (lower === 'f') {
-        e.preventDefault();
-        setActiveSampleId(targetId);
-        void flagSample(targetId);
-      } else if (lower === 'x') {
-        e.preventDefault();
-        setActiveSampleId(targetId);
-        setDialog({ kind: 'exclude', sampleId: targetId });
+    if (!isPlainKey) return;
+    if (isInteractiveOutsideGrid) return;
+    if (step !== 2 && step !== 3) return;
+    if (visible.length === 0) return;
+
+    const cardEl = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-card-number]') : null;
+    const cardNum = cardEl?.getAttribute('data-card-number') ?? null;
+    const fromCard = cardNum ? visible.find((s) => cardNumber(s.label) === cardNum)?.item.sampleId : undefined;
+    const targetId = fromCard ?? currentActiveSampleId ?? visible[0]?.item.sampleId;
+    if (!targetId) return;
+
+    const isNext = (e.key === 'ArrowRight' && !e.shiftKey) || lower === 'j';
+    const isPrev = (e.key === 'ArrowLeft' && !e.shiftKey) || lower === 'k';
+    if (isNext || isPrev) {
+      e.preventDefault();
+      const at = Math.max(0, visible.findIndex((s) => s.item.sampleId === targetId));
+      const nextIdx = Math.max(0, Math.min(visible.length - 1, at + (isNext ? 1 : -1)));
+      const nextSample = visible[nextIdx];
+      if (nextSample) {
+        setActiveSampleId(nextSample.item.sampleId);
+        focusCard(nextSample.item.sampleId);
       }
-    };
+      return;
+    }
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  });
+    if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
+
+    if (lower === 'p' || lower === 'a') {
+      e.preventDefault();
+      setActiveSampleId(targetId);
+      void accept(targetId);
+    } else if (lower === 'f') {
+      e.preventDefault();
+      setActiveSampleId(targetId);
+      void flagSample(targetId);
+    } else if (lower === 'x') {
+      e.preventDefault();
+      setActiveSampleId(targetId);
+      setDialog({ kind: 'exclude', sampleId: targetId });
+    }
+  };
+
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => keyDownHandlerRef.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
 
   const reference =
     samples.find((s) => s.item.sampleId === referenceId) ??
@@ -995,8 +1104,10 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
           <button
             type="button"
             data-testid="copy-qc-audit"
+            aria-disabled={isStrictOfflineAudit || undefined}
+            title={isStrictOfflineAudit ? 'Clipboard copy is disabled in Strict Offline Mode' : undefined}
             onClick={() => void handleCopyAudit()}
-            className={SECONDARY}
+            className={`${SECONDARY}${isStrictOfflineAudit ? ' opacity-60' : ''}`}
           >
             {auditCopyState === 'copied' ? (
               <Check className="h-4 w-4 text-emerald-300" aria-hidden="true" />
@@ -1158,7 +1269,7 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
                 type="button"
                 data-testid="undo-review"
                 disabled={undoStack.length === 0 || recomputing}
-                onClick={undoLastReview}
+                onClick={() => void undoLastReview()}
                 className="press-scale inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 text-[11.5px] font-medium text-ink hover:border-white/[0.22] disabled:opacity-40"
               >
                 <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />

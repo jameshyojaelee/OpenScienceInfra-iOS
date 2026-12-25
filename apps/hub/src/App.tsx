@@ -27,7 +27,7 @@ import {
   type HubPlatform,
   type OpenFileEvent,
 } from './lib/platform';
-import { probeAndResolveStudioBundleUrl, type RegistryAppEntry } from './lib/registryLoader';
+import { getAppDisplayName, probeAndResolveStudioBundleUrl, type RegistryAppEntry } from './lib/registryLoader';
 import {
   batchManifestRelativeName,
   buildBatchRefsManifest,
@@ -385,7 +385,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
         platform.haptic('warning');
         showNotice({
           tone: 'error',
-          title: `${app.displayName ?? app.id} has been revoked`,
+          title: `${getAppDisplayName(app)} has been revoked`,
           body: 'Revoked packages cannot be launched from the Catalog.',
         });
         return;

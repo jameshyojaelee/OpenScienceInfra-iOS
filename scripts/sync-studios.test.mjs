@@ -5,8 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  assertSafeBundleEntryName,
   assertSafeTargetDir,
   buildCanonicalExtensionRouting,
+  copyDirRecursive,
   runSync,
   validateStudioManifest,
   validateStudioSlug,
@@ -272,6 +274,8 @@ test('Tier-1 #7: every R2 studio version and URL matches public/registry.json 1:
 test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cross-studio vault/plugin isolation, %73tudios/replaceState defense, and sanitized SVG handoffs', async () => {
   const crypto = await import('node:crypto');
   const vm = await import('node:vm');
+  const { JSDOM } = await import('jsdom');
+  const DomParserCtor = new JSDOM().window.DOMParser;
   const shimSource = fs.readFileSync(
     path.join(path.dirname(new URL(import.meta.url).pathname), '../apps/hub/public/osi-pwa-shim.js'),
     'utf8',
@@ -364,6 +368,7 @@ test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cros
       },
       atob: (s) => Buffer.from(s, 'base64').toString('binary'),
       btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+      DOMParser: DomParserCtor,
       indexedDB,
       crypto: {}, // deliberately omit crypto.subtle to verify pure-JS 64-hex SHA-256 fallback!
     };
@@ -399,7 +404,7 @@ test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cros
   assert.equal(prov.privacyTier, 'summary_only');
 
   // 3. SVG handoff generates UUIDv7 artifactId, real 64-hex SHA-256 without crypto.subtle, and strips <script> on consume
-  const rawSvg = '<svg viewBox="0 0 10 10"><script>alert(1)</script><rect width="5" height="5"/></svg>';
+  const rawSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>alert(1)</script><rect width="5" height="5"/></svg>';
   const expectedSha = crypto.createHash('sha256').update(rawSvg).digest('hex');
   const created = await pInvoke('plugin:osi-platform|create_handoff', {
     input: {
@@ -429,4 +434,114 @@ test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cros
   const deliveredSvg = Buffer.from(consumed.bytesBase64, 'base64').toString('utf8');
   assert.equal(deliveredSvg.includes('<script'), false);
   assert.equal(deliveredSvg.includes('<rect'), true);
+});
+
+test('Loop 11 P0-6: copyDirRecursive & assertSafeTargetDir reject symlinks, dotfiles, and private key files', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-sync-sec-'));
+  try {
+    const destRoot = path.join(tmpRoot, 'studios');
+    fs.mkdirSync(destRoot, { recursive: true });
+
+    // Symlinked target dir is rejected before any rmSync
+    const outsideVictim = path.join(tmpRoot, 'victim');
+    fs.mkdirSync(outsideVictim, { recursive: true });
+    fs.writeFileSync(path.join(outsideVictim, 'keep.txt'), 'SAFE');
+    fs.symlinkSync(outsideVictim, path.join(destRoot, 'sigcurve'));
+    assert.throws(() => assertSafeTargetDir(destRoot, 'sigcurve'), /symbolic link/i);
+    assert.equal(fs.readFileSync(path.join(outsideVictim, 'keep.txt'), 'utf8'), 'SAFE');
+
+    // Secret filenames rejected directly
+    for (const badName of ['.env', '.git', '.DS_Store', 'cert.pem', 'signing.key', 'my-keyset.json', 'key.private.json']) {
+      assert.throws(() => assertSafeBundleEntryName(badName, badName), /Refusing to sync/i);
+    }
+
+    // copyDirRecursive rejects symlinks, dotfiles, and *.pem inside source dir and cleans up dest
+    const cases = [
+      (dir) => fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1'),
+      (dir) => fs.writeFileSync(path.join(dir, 'tls.pem'), '---BEGIN---'),
+      (dir) => fs.symlinkSync(path.join(outsideVictim, 'keep.txt'), path.join(dir, 'escape.txt')),
+    ];
+    cases.forEach((inject, idx) => {
+      const src = path.join(tmpRoot, `src-${idx}`);
+      const dst = path.join(tmpRoot, `dst-${idx}`);
+      fs.mkdirSync(src, { recursive: true });
+      fs.writeFileSync(path.join(src, 'index.html'), '<h1>ok</h1>');
+      inject(src);
+      assert.throws(() => copyDirRecursive(src, dst), /Refusing to sync/i);
+      assert.equal(fs.existsSync(dst), false);
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Loop 11 P0-4, P1-3, P1-4 & P1-5: macOS/iOS plist scheme/file-association parity, Vault extension coverage, and CSP hardening', () => {
+  // 1. iOS Info.plist.template includes all 8 schemes (including cytocount) and disables USB file sharing
+  const iosPlist = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/ios/Info.plist.template'), 'utf8');
+  for (const scheme of ['openscienceinfra', 'pstash', 'flowcyto', 'pixelogy', 'cytocount', 'bondsmith', 'sigcurve', 'figsmith']) {
+    assert.ok(iosPlist.includes(`<string>${scheme}</string>`), `iOS Info.plist.template missing scheme ${scheme}`);
+  }
+  assert.ok(iosPlist.includes('<key>UIFileSharingEnabled</key>\n  <false/>'));
+  assert.ok(iosPlist.includes('<key>LSSupportsOpeningDocumentsInPlace</key>\n  <false/>'));
+  for (const uti of ['public.png', 'public.jpeg', 'public.heic', 'public.tab-separated-values-text', 'com.openscienceinfra.fcs']) {
+    assert.ok(iosPlist.includes(`<string>${uti}</string>`), `iOS Info.plist.template missing UTI ${uti}`);
+  }
+
+  // 2. macOS Info.plist includes all 8 URL schemes
+  const macPlist = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/macos/Info.plist'), 'utf8');
+  for (const scheme of ['openscienceinfra', 'pstash', 'flowcyto', 'pixelogy', 'cytocount', 'bondsmith', 'sigcurve', 'figsmith']) {
+    assert.ok(macPlist.includes(`<string>${scheme}</string>`), `macOS Info.plist missing scheme ${scheme}`);
+  }
+
+  // 3. tauri.conf.json configures fileAssociations, macOS infoPlist + PrivacyInfo.xcprivacy, and strict CSP
+  const tauriConf = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/tauri.conf.json'), 'utf8'));
+  assert.ok(Array.isArray(tauriConf.bundle.fileAssociations) && tauriConf.bundle.fileAssociations.length >= 6);
+  const assocExts = new Set(tauriConf.bundle.fileAssociations.flatMap((fa) => fa.ext));
+  for (const ext of ['fcs', 'dna', 'svs', 'czi', 'chemz', 'pzfx', 'figsmith', 'xls', 'pdb', 'cif', 'pdf', 'gff3', 'mnova']) {
+    assert.ok(assocExts.has(ext), `tauri.conf.json bundle.fileAssociations missing .${ext}`);
+  }
+  assert.equal(tauriConf.bundle.macOS.infoPlist, 'macos/Info.plist');
+  assert.equal(tauriConf.bundle.macOS.files['Resources/PrivacyInfo.xcprivacy'], 'PrivacyInfo.xcprivacy');
+  assert.ok(tauriConf.bundle.resources.includes('PrivacyInfo.xcprivacy'));
+  assert.ok(tauriConf.app.security.csp.includes("form-action 'none'"));
+  assert.ok(tauriConf.app.security.csp.includes("frame-src 'none'"));
+  assert.ok(tauriConf.app.security.csp.includes('osiapp:'));
+
+  // 4. PWA _headers includes form-action & frame-src
+  const headers = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/_headers'), 'utf8');
+  assert.ok(headers.includes("form-action 'self'"));
+  assert.ok(headers.includes("frame-src 'none'"));
+
+  // 5. P1-3: fresh R2 sync emits all 36 previously missing Vault extensions into generated routing
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-vault-ext-'));
+  try {
+    runSync({ r2Decoupled: true, outputRoot: tmpRoot });
+    const docTypes = JSON.parse(
+      fs.readFileSync(path.join(tmpRoot, 'src-tauri/generated/osi-document-types.json'), 'utf8'),
+    );
+    const expectedVaultRoutes = {
+      xls: 'sigcurve',
+      txt: 'sigcurve',
+      sav: 'sigcurve',
+      pdb: 'bondsmith',
+      cif: 'bondsmith',
+      mmcif: 'bondsmith',
+      smi: 'bondsmith',
+      mnova: 'bondsmith',
+      pdf: 'figsmith',
+      eps: 'figsmith',
+      ai: 'figsmith',
+      gff3: 'pstash',
+      sbol: 'pstash',
+      snapgene: 'pstash',
+      ndpi: 'pixelogy',
+      mrxs: 'pixelogy',
+      ims: 'pixelogy',
+    };
+    for (const [ext, owner] of Object.entries(expectedVaultRoutes)) {
+      assert.equal(docTypes.extensionRouting[ext], owner, `expected .${ext} -> ${owner}`);
+    }
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

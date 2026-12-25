@@ -108,18 +108,19 @@ fn resolve_settings_path<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBu
     Ok(dir.join(settings::SETTINGS_FILE_NAME))
 }
 
-/// Where the vault lives: `<Documents>/OSI-Vault` on iOS (visible to Files.app when the host
-/// enables file sharing), `$OSI_VAULT_ROOT` or `~/OSI-Vault` on desktop (matching `osi-store`
-/// and `tauri-plugin-osi`, falling back to `<app_data_dir>/OSI-Vault` only when `HOME` is unset).
+/// Where the vault lives: `<Application Support>/OSI-Vault` on iOS (kept out of USB-shared
+/// `Documents/` so clinical slides and `Reviews/` are never exposed over Finder/iTunes File Sharing),
+/// `$OSI_VAULT_ROOT` or `~/OSI-Vault` on desktop (matching `osi-store` and `tauri-plugin-osi`,
+/// falling back to `<app_data_dir>/OSI-Vault` only when `HOME` is unset).
 fn resolve_vault_root<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf> {
     #[cfg(target_os = "ios")]
     {
-        let documents = app.path().document_dir().or_else(|_| {
+        let app_support = app.path().app_data_dir().or_else(|_| {
             std::env::var_os("HOME")
-                .map(|home| PathBuf::from(home).join("Documents"))
+                .map(|home| PathBuf::from(home).join("Library").join("Application Support"))
                 .ok_or(tauri::Error::UnknownPath)
         })?;
-        Ok(documents.join(vault::VAULT_DIR_NAME))
+        Ok(app_support.join(vault::VAULT_DIR_NAME))
     }
     #[cfg(not(target_os = "ios"))]
     {

@@ -19,6 +19,54 @@ mod generated_routing;
 pub(crate) const MAX_PENDING_OPEN_FILES: usize = 256;
 pub(crate) const MAX_OPENED_URL_LEN: usize = 4096;
 
+/// Per-process secret token authorizing ONLY the Rust host (via `window.eval`) to toggle the
+/// closure-private `osiStrictOfflineLocked` guard inside the `main` WebView without exposing
+/// any mutable toggle to page scripts.
+pub(crate) struct StrictOfflineControlToken(pub(crate) String);
+
+impl Default for StrictOfflineControlToken {
+    fn default() -> Self {
+        Self::generate()
+    }
+}
+
+impl StrictOfflineControlToken {
+    pub(crate) fn generate() -> Self {
+        let mut bytes = [0u8; 16];
+        #[cfg(unix)]
+        let filled = std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes))
+            .is_ok();
+        #[cfg(not(unix))]
+        let filled = false;
+        if !filled {
+            use std::collections::hash_map::RandomState;
+            use std::hash::{BuildHasher, Hasher};
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            for chunk in bytes.chunks_mut(8) {
+                let mut h = RandomState::new().build_hasher();
+                h.write_u128(now);
+                h.write_u32(std::process::id());
+                let v = h.finish().to_le_bytes();
+                chunk.copy_from_slice(&v[..chunk.len()]);
+            }
+        }
+        let mut hex = String::with_capacity(32);
+        for b in bytes {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        Self(hex)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PendingOpenFiles(pub(crate) Mutex<Vec<OpenFileEventPayload>>);
 
@@ -129,16 +177,31 @@ fn osi_host_drain_pending_open_files<R: tauri::Runtime>(
     drain_pending_open_files_for_caller(&webview, state.inner())
 }
 
-/// Extension-to-studio router generated 1:1 from `studios.lock.json` via `sync-studios.mjs`.
+/// Extension-to-studio router combining `studios.lock.json` (`generated_routing.rs`) with
+/// the canonical Vault extension map (`vault::folder_for_extension`) so every Vault-accepted
+/// scientific format (`xls`, `pdb`, `cif`, `smi`, `pdf`, `eps`, `gff3`, `sbol`, `mnova`, `txt`, etc.)
+/// routes 1:1 to its owning studio.
 pub fn route_extension_to_studio(ext: &str) -> Option<&'static str> {
     let clean = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     if clean.is_empty() {
         return None;
     }
-    generated_routing::CANONICAL_EXTENSION_ROUTES
+    if let Some((_, studio)) = generated_routing::CANONICAL_EXTENSION_ROUTES
         .iter()
         .find(|(e, _)| *e == clean.as_str())
-        .map(|(_, studio)| *studio)
+    {
+        return Some(*studio);
+    }
+    match tauri_plugin_osi_platform::vault::folder_for_extension(&clean)? {
+        "Plasmids" => Some("pstash"),
+        "Cytometry" => Some("flowcyto"),
+        "Imaging" => Some("pixelogy"),
+        "CellCounts" => Some("cytocount"),
+        "Chemistry" => Some("bondsmith"),
+        "Stats" => Some("sigcurve"),
+        "Figures" => Some("figsmith"),
+        _ => None,
+    }
 }
 
 /// Custom URL scheme router (`pstash://`, `flowcyto://`, `pixelogy://`, `cytocount://`, etc.)
@@ -160,9 +223,12 @@ pub struct OpenFileEventPayload {
 }
 
 pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
-  var CSP_CONTENT = "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; form-action 'none'";
+  var CONTROL_TOKEN = "__OSI_STRICT_OFFLINE_TOKEN__";
+  var CSP_CONTENT = "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost osiapp: http://osiapp.localhost https://osiapp.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; form-action 'none'; frame-src 'none'";
+  var osiStrictOfflineLocked = true;
   function ensureStrictOfflineCspMeta() {
     try {
+      if (!osiStrictOfflineLocked) return true;
       if (typeof document === "undefined" || !document) return false;
       if (document.querySelector && document.querySelector('meta[data-osi-strict-offline="1"]')) return true;
       var target = document.head || document.getElementsByTagName("head")[0] || null;
@@ -177,22 +243,61 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
       return false;
     }
   }
-  if (!ensureStrictOfflineCspMeta() && typeof document !== "undefined" && document) {
+  function removeStrictOfflineCspMeta() {
     try {
-      document.addEventListener("DOMContentLoaded", ensureStrictOfflineCspMeta, { once: true });
-      window.addEventListener("load", ensureStrictOfflineCspMeta, { once: true });
-      if (typeof MutationObserver === "function") {
-        var obs = new MutationObserver(function () {
-          if (ensureStrictOfflineCspMeta()) {
-            try { obs.disconnect(); } catch (_) {}
-          }
-        });
-        obs.observe(document.documentElement || document, { childList: true, subtree: true });
+      if (typeof document === "undefined" || !document || !document.querySelectorAll) return;
+      var nodes = document.querySelectorAll('meta[data-osi-strict-offline="1"]');
+      for (var i = 0; i < nodes.length; i += 1) {
+        if (nodes[i] && nodes[i].parentNode) nodes[i].parentNode.removeChild(nodes[i]);
       }
     } catch (_) {}
   }
-  if (window.__OSI_STRICT_OFFLINE_LOCKED__) return;
+  function scheduleStrictOfflineCspMeta() {
+    if (!ensureStrictOfflineCspMeta() && typeof document !== "undefined" && document) {
+      try {
+        document.addEventListener("DOMContentLoaded", ensureStrictOfflineCspMeta, { once: true });
+        window.addEventListener("load", ensureStrictOfflineCspMeta, { once: true });
+        if (typeof MutationObserver === "function") {
+          var obs = new MutationObserver(function () {
+            if (ensureStrictOfflineCspMeta()) {
+              try { obs.disconnect(); } catch (_) {}
+            }
+          });
+          obs.observe(document.documentElement || document, { childList: true, subtree: true });
+        }
+      } catch (_) {}
+    }
+  }
+  if (window.__OSI_STRICT_OFFLINE_LOCKED__) {
+    if (typeof window.__OSI_SYNC_STRICT_OFFLINE__ === "function" && CONTROL_TOKEN !== "__OSI_STRICT_OFFLINE_TOKEN__") {
+      window.__OSI_SYNC_STRICT_OFFLINE__(CONTROL_TOKEN, true);
+    } else {
+      scheduleStrictOfflineCspMeta();
+    }
+    return;
+  }
   Object.defineProperty(window, "__OSI_STRICT_OFFLINE_LOCKED__", { value: true, configurable: false, writable: false });
+  scheduleStrictOfflineCspMeta();
+  if (CONTROL_TOKEN !== "__OSI_STRICT_OFFLINE_TOKEN__") {
+    var syncStrictOffline = function (token, enabled) {
+      if (token !== CONTROL_TOKEN) return false;
+      osiStrictOfflineLocked = Boolean(enabled);
+      if (osiStrictOfflineLocked) {
+        scheduleStrictOfflineCspMeta();
+      } else {
+        removeStrictOfflineCspMeta();
+      }
+      return true;
+    };
+    try {
+      Object.defineProperty(window, "__OSI_SYNC_STRICT_OFFLINE__", {
+        value: syncStrictOffline,
+        configurable: false,
+        writable: false,
+        enumerable: false
+      });
+    } catch (_) {}
+  }
   function isAllowedOfflineUrl(raw) {
     try {
       var u = new URL(String(raw), window.location.href);
@@ -203,7 +308,7 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
       }
       if (u.origin === window.location.origin) return true;
       if (p === "ipc:" || p === "tauri:" || p === "osiapp:" || p === "bioimg:" || p === "figasset:" || p === "blob:" || p === "data:") return true;
-      if ((p === "http:" || p === "https:") && (h === "ipc.localhost" || h === "tauri.localhost" || h === "bioimg.localhost" || h === "figasset.localhost" || /^osiapp\.[a-z0-9-]+\.localhost$/.test(h))) return true;
+      if ((p === "http:" || p === "https:") && (h === "ipc.localhost" || h === "tauri.localhost" || h === "bioimg.localhost" || h === "figasset.localhost" || h === "osiapp.localhost" || /^osiapp\.[a-z0-9-]+\.localhost$/.test(h))) return true;
       return false;
     } catch (_) {
       return false;
@@ -212,9 +317,11 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
   var origFetch = window.fetch;
   if (typeof origFetch === "function") {
     var lockedFetch = function (input, init) {
-      var url = (typeof input === "string" || input instanceof URL) ? String(input) : (input && input.url ? input.url : "");
-      if (!isAllowedOfflineUrl(url)) {
-        return Promise.reject(new TypeError("Strict Offline Mode blocked external network request"));
+      if (osiStrictOfflineLocked) {
+        var url = (typeof input === "string" || input instanceof URL) ? String(input) : (input && input.url ? input.url : "");
+        if (!isAllowedOfflineUrl(url)) {
+          return Promise.reject(new TypeError("Strict Offline Mode blocked external network request"));
+        }
       }
       return origFetch.call(this, input, init);
     };
@@ -223,7 +330,7 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
   if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
     var origOpen = XMLHttpRequest.prototype.open;
     var lockedOpen = function (method, url) {
-      if (!isAllowedOfflineUrl(url)) {
+      if (osiStrictOfflineLocked && !isAllowedOfflineUrl(url)) {
         throw new Error("Strict Offline Mode blocked external XMLHttpRequest");
       }
       return origOpen.apply(this, arguments);
@@ -231,7 +338,11 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
     try { Object.defineProperty(XMLHttpRequest.prototype, "open", { value: lockedOpen, configurable: false, writable: false }); } catch (_) { XMLHttpRequest.prototype.open = lockedOpen; }
   }
   if (typeof navigator !== "undefined") {
-    var lockedBeacon = function () { return false; };
+    var origBeacon = typeof navigator.sendBeacon === "function" ? navigator.sendBeacon : null;
+    var lockedBeacon = function (url, data) {
+      if (osiStrictOfflineLocked) return false;
+      return origBeacon ? origBeacon.call(this, url, data) : false;
+    };
     try {
       if (typeof Navigator !== "undefined" && Navigator.prototype) {
         Object.defineProperty(Navigator.prototype, "sendBeacon", { value: lockedBeacon, configurable: false, writable: false });
@@ -242,7 +353,7 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
   if (typeof window.WebSocket === "function") {
     var OrigWebSocket = window.WebSocket;
     var LockedWebSocket = function (url, protocols) {
-      if (!isAllowedOfflineUrl(url)) {
+      if (osiStrictOfflineLocked && !isAllowedOfflineUrl(url)) {
         throw new DOMException("Strict Offline Mode blocked external WebSocket", "SecurityError");
       }
       return arguments.length > 1 ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
@@ -257,7 +368,7 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
   if (typeof window.EventSource === "function") {
     var OrigEventSource = window.EventSource;
     var LockedEventSource = function (url, eventSourceInitDict) {
-      if (!isAllowedOfflineUrl(url)) {
+      if (osiStrictOfflineLocked && !isAllowedOfflineUrl(url)) {
         throw new DOMException("Strict Offline Mode blocked external EventSource", "SecurityError");
       }
       return arguments.length > 1 ? new OrigEventSource(url, eventSourceInitDict) : new OrigEventSource(url);
@@ -268,14 +379,26 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
 })();
 "##;
 
+pub(crate) fn strict_offline_egress_lock_script(control_token: &str) -> String {
+    STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.replace("__OSI_STRICT_OFFLINE_TOKEN__", control_token)
+}
+
+pub(crate) fn strict_offline_egress_sync_script(control_token: &str, enabled: bool) -> String {
+    let flag = if enabled { "true" } else { "false" };
+    let token_json = serde_json::to_string(control_token).unwrap_or_else(|_| "\"\"".to_owned());
+    format!(
+        "(function(){{if(typeof window.__OSI_SYNC_STRICT_OFFLINE__==='function'){{window.__OSI_SYNC_STRICT_OFFLINE__({token_json},{flag});}}}})();"
+    )
+}
+
 /// Initialization script injected before every page in the iOS/iPadOS WKWebView so any mounted
 /// studio detects `window.__OSI_HOST__` synchronously at module evaluation time.
 #[cfg(target_os = "ios")]
-fn ios_host_init_script(strict_offline: bool) -> String {
+fn ios_host_init_script(strict_offline: bool, control_token: &str) -> String {
     let lock_prefix = if strict_offline {
-        STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
+        strict_offline_egress_lock_script(control_token)
     } else {
-        ""
+        String::new()
     };
     let strict_lit = if strict_offline { "true" } else { "false" };
     format!(
@@ -400,9 +523,25 @@ pub(crate) fn enabled_studios() -> Vec<&'static str> {
     studios
 }
 
+pub(crate) fn enabled_studios_for_caller<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+) -> std::result::Result<Vec<&'static str>, String> {
+    let caller_url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+    let latched = webview
+        .app_handle()
+        .try_state::<tauri_plugin_osi_platform::OsiPlatform<R>>()
+        .and_then(|p| p.core().latched_main_studio());
+    if !is_hub_caller_with_latch(webview.label(), &caller_url, latched.as_deref()) {
+        return Err("forbidden: hub-only command".to_owned());
+    }
+    Ok(enabled_studios())
+}
+
 #[tauri::command]
-fn osi_host_enabled_studios() -> Vec<&'static str> {
-    enabled_studios()
+fn osi_host_enabled_studios<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+) -> std::result::Result<Vec<&'static str>, String> {
+    enabled_studios_for_caller(&webview)
 }
 
 pub(crate) fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
@@ -412,16 +551,24 @@ pub(crate) fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default().manage(PendingOpenFiles::default());
+    let mut builder = tauri::Builder::default()
+        .manage(PendingOpenFiles::default())
+        .manage(StrictOfflineControlToken::generate());
 
     #[cfg(target_os = "ios")]
     {
         builder = builder
             .plugin(tauri_plugin_osi_platform::init_with_strict_offline_hook(
                 Arc::new(|app, enabled| {
-                    if enabled {
-                        if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.eval(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+                    if let Some(win) = app.get_webview_window("main") {
+                        let token = app
+                            .try_state::<StrictOfflineControlToken>()
+                            .map(|t| t.as_str().to_owned())
+                            .unwrap_or_default();
+                        if enabled {
+                            let _ = win.eval(&strict_offline_egress_lock_script(&token));
+                        } else if !token.is_empty() {
+                            let _ = win.eval(&strict_offline_egress_sync_script(&token, false));
                         }
                     }
                 }),
@@ -499,17 +646,21 @@ pub fn run() {
                         );
                 }
             }
+            let control_token = app
+                .state::<StrictOfflineControlToken>()
+                .as_str()
+                .to_owned();
             #[cfg(target_os = "ios")]
             let init_script = {
                 use tauri_plugin_osi_platform::OsiPlatformExt;
-                ios_host_init_script(app.osi_platform().strict_offline())
+                ios_host_init_script(app.osi_platform().strict_offline(), &control_token)
             };
             #[cfg(not(target_os = "ios"))]
             let init_script = {
                 use tauri_plugin_osi::OsiExt;
                 let strict_offline =
                     app.osi().privacy_tier() == osi_core::privacy::PrivacyTier::StrictOffline;
-                desktop::hub_init_script(strict_offline)
+                desktop::hub_init_script_with_token(strict_offline, &control_token)
             };
 
             // Create main window programmatically with `initialization_script` so
@@ -542,8 +693,14 @@ pub fn run() {
                         })
                         .on_page_load(move |window, payload| {
                             use tauri_plugin_osi_platform::OsiPlatformExt;
+                            let token = app_for_load
+                                .try_state::<StrictOfflineControlToken>()
+                                .map(|t| t.as_str().to_owned())
+                                .unwrap_or_default();
                             if app_for_load.osi_platform().strict_offline() {
-                                let _ = window.eval(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+                                let _ = window.eval(&strict_offline_egress_lock_script(&token));
+                            } else if !token.is_empty() {
+                                let _ = window.eval(&strict_offline_egress_sync_script(&token, false));
                             }
                             if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
                                 let committed = window
@@ -565,10 +722,16 @@ pub fn run() {
                         .on_navigation(|url| desktop::allow_main_window_navigation(url.as_str()))
                         .on_page_load(move |window, _payload| {
                             use tauri_plugin_osi::OsiExt;
+                            let token = app_for_load
+                                .try_state::<StrictOfflineControlToken>()
+                                .map(|t| t.as_str().to_owned())
+                                .unwrap_or_default();
                             if app_for_load.osi().privacy_tier()
                                 == osi_core::privacy::PrivacyTier::StrictOffline
                             {
-                                let _ = window.eval(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+                                let _ = window.eval(&strict_offline_egress_lock_script(&token));
+                            } else if !token.is_empty() {
+                                let _ = window.eval(&strict_offline_egress_sync_script(&token, false));
                             }
                         });
                 }
@@ -661,7 +824,7 @@ mod tests {
         assert_eq!(route_url_scheme_to_studio("bondsmith"), Some("bondsmith"));
         assert_eq!(route_url_scheme_to_studio("sigcurve"), Some("sigcurve"));
         assert_eq!(route_url_scheme_to_studio("figsmith"), Some("figsmith"));
-        assert!(osi_host_enabled_studios().contains(&"cytocount"));
+        assert!(enabled_studios().contains(&"cytocount"));
         assert!(generated_routing::CANONICAL_STUDIO_FOLDERS
             .iter()
             .any(|(slug, folder)| *slug == "cytocount" && *folder == "CellCounts"));
@@ -730,11 +893,62 @@ mod tests {
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("DOMContentLoaded"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("MutationObserver"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("form-action 'none'"));
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("frame-src 'none'"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("LockedWebSocket"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("LockedEventSource"));
         assert!(
             STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
                 .contains("Object.defineProperty(XMLHttpRequest.prototype, \"open\"")
         );
+        // P1-2: tokenized unlock script allows host to unlock main on desktop toggle without exposing an unauthenticated unlock
+        let tok = StrictOfflineControlToken::generate();
+        assert_eq!(tok.as_str().len(), 32);
+        let lock_js = strict_offline_egress_lock_script(tok.as_str());
+        assert!(lock_js.contains(tok.as_str()));
+        assert!(!lock_js.contains("__OSI_STRICT_OFFLINE_TOKEN__"));
+        let unlock_js = strict_offline_egress_sync_script(tok.as_str(), false);
+        assert!(unlock_js.contains("__OSI_SYNC_STRICT_OFFLINE__"));
+        assert!(unlock_js.contains(tok.as_str()));
+        assert!(unlock_js.contains(",false)"));
+    }
+
+    #[test]
+    fn loop11_p1_3_routes_all_vault_extensions_one_to_one() {
+        let vault_only_cases = [
+            ("xls", "sigcurve"),
+            ("txt", "sigcurve"),
+            ("sav", "sigcurve"),
+            ("pdb", "bondsmith"),
+            ("cif", "bondsmith"),
+            ("mmcif", "bondsmith"),
+            ("smi", "bondsmith"),
+            ("smiles", "bondsmith"),
+            ("mol2", "bondsmith"),
+            ("xyz", "bondsmith"),
+            ("ser", "bondsmith"),
+            ("mnova", "bondsmith"),
+            ("pdf", "figsmith"),
+            ("eps", "figsmith"),
+            ("ai", "figsmith"),
+            ("rna", "pstash"),
+            ("prot", "pstash"),
+            ("genbank", "pstash"),
+            ("fa", "pstash"),
+            ("gff3", "pstash"),
+            ("sbol", "pstash"),
+            ("snapgene", "pstash"),
+            ("ndpi", "pixelogy"),
+            ("mrxs", "pixelogy"),
+            ("ims", "pixelogy"),
+            ("oif", "pixelogy"),
+            ("bmp", "pixelogy"),
+        ];
+        for (ext, expected) in vault_only_cases {
+            assert_eq!(
+                route_extension_to_studio(ext),
+                Some(expected),
+                "expected Vault extension .{ext} to route to {expected}"
+            );
+        }
     }
 }

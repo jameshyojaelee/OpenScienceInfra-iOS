@@ -112,7 +112,8 @@ pub fn close_all_studio_windows<R: Runtime>(app: &AppHandle<R>) -> usize {
 /// persists a new Strict Offline Mode value:
 /// 1. Writes canonical `<vault>/.osi/privacy.yaml` on the shared `HubBackend` vault root.
 /// 2. Synchronizes & refreshes `tauri-plugin-osi`'s live policy state.
-/// 3. Closes all open `studio-*` windows so no studio keeps a stale CSP.
+/// 3. Locks or unlocks the `main` Hub WebView egress wrapper using the host-only control token.
+/// 4. Closes all open `studio-*` windows so no studio keeps a stale CSP.
 pub fn sync_strict_offline_change<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     if let Some(hub) = app.try_state::<HubBackend>() {
         let _ = tauri_plugin_osi::write_vault_privacy_policy(hub.vault_root(), enabled);
@@ -120,9 +121,20 @@ pub fn sync_strict_offline_change<R: Runtime>(app: &AppHandle<R>, enabled: bool)
     if let Some(osi) = app.try_state::<tauri_plugin_osi::OsiPlugin<R>>() {
         let _ = osi.sync_strict_offline(enabled);
     }
-    if enabled {
-        if let Some(main_win) = app.get_webview_window(osi_supervisor::HUB_WINDOW) {
-            let _ = main_win.eval(crate::STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+    if let Some(main_win) = app.get_webview_window(osi_supervisor::HUB_WINDOW) {
+        let token = app
+            .try_state::<crate::StrictOfflineControlToken>()
+            .map(|t| t.as_str().to_owned())
+            .unwrap_or_default();
+        if enabled {
+            let script = if token.is_empty() {
+                crate::STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.to_owned()
+            } else {
+                crate::strict_offline_egress_lock_script(&token)
+            };
+            let _ = main_win.eval(&script);
+        } else if !token.is_empty() {
+            let _ = main_win.eval(&crate::strict_offline_egress_sync_script(&token, false));
         }
     }
     close_all_studio_windows(app);
@@ -264,6 +276,12 @@ pub fn default_hub_config() -> Result<HubConfig> {
 
 /// Generalized `window.__OSI_HOST__` v2 initialization script for the desktop Hub `main` window.
 pub fn hub_init_script(strict_offline: bool) -> String {
+    hub_init_script_with_token(strict_offline, "__OSI_STRICT_OFFLINE_TOKEN__")
+}
+
+/// Generalized `window.__OSI_HOST__` v2 initialization script bound to a per-process host control token
+/// so toggling `strict_offline` off on desktop cleanly unlocks `main`'s egress wrapper without restart.
+pub fn hub_init_script_with_token(strict_offline: bool, control_token: &str) -> String {
     let platform = HostPlatform::current();
     let platform_str = match platform {
         HostPlatform::Macos => "macos",
@@ -286,9 +304,9 @@ pub fn hub_init_script(strict_offline: bool) -> String {
         &serde_json::to_string(&capabilities).unwrap_or_else(|_| "{}".to_owned()),
     );
     let offline_lock = if strict_offline {
-        crate::STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
+        crate::strict_offline_egress_lock_script(control_token)
     } else {
-        ""
+        String::new()
     };
 
     format!(
@@ -1290,8 +1308,12 @@ mod tests {
         assert!(hub_ios_perms.contains(&"osi-platform:hub"));
         assert!(hub_ios_perms.contains(&"allow-osi-host-drain-pending-open-files"));
 
-        // `default.json` must NEVER grant Hub offline, store, or host queue/window privileges and must stay scoped to `main`.
+        // `default.json` must be desktop-only, NEVER grant Hub privileges OR native studio plugins to desktop `main`.
         assert_eq!(default_cap["windows"], json!(["main"]));
+        assert_eq!(
+            default_cap["platforms"],
+            json!(["macOS", "windows", "linux"])
+        );
         let default_perms: Vec<&str> = default_cap["permissions"]
             .as_array()
             .unwrap()
@@ -1304,19 +1326,46 @@ mod tests {
             "osi:default",
             "allow-osi-host-drain-pending-open-files",
             "allow-osi-host-open-studio-window",
+            "pstash:default",
+            "flowcyto:default",
+            "pixelogy:default",
+            "bondsmith:default",
+            "sigcurve:default",
+            "figsmith:default",
         ] {
             assert!(
                 !default_perms.contains(&forbidden),
-                "default capability must not grant {forbidden}"
+                "desktop default capability must not grant {forbidden}"
             );
         }
-        // Verify `tauri.conf.json` enforces `withGlobalTauri: false` and has zero external internet `connect-src` hosts.
+        // iOS studio plugins live exclusively in `studios-ios.json` with `platforms: ["iOS"]` and no missing mobile-schema.json
+        let studios_ios: Value = serde_json::from_slice(
+            &fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/studios-ios.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(studios_ios["platforms"], json!(["iOS"]));
+        assert!(studios_ios.get("$schema").is_none());
+        assert!(hub_ios.get("$schema").is_none());
+
+        // Verify `tauri.conf.json` enforces `withGlobalTauri: false`, strict CSP, macOS fileAssociations & Info.plist, and PrivacyInfo.xcprivacy.
         let tauri_conf: Value = serde_json::from_slice(
             &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(tauri_conf["app"]["withGlobalTauri"], json!(false));
         let static_csp = tauri_conf["app"]["security"]["csp"].as_str().unwrap();
+        assert!(static_csp.contains("form-action 'none'"));
+        assert!(static_csp.contains("frame-src 'none'"));
+        assert!(static_csp.contains("osiapp:"));
+        assert!(tauri_conf["bundle"]["fileAssociations"].as_array().is_some_and(|a| a.len() >= 6));
+        assert_eq!(tauri_conf["bundle"]["macOS"]["infoPlist"], json!("macos/Info.plist"));
+        assert_eq!(
+            tauri_conf["bundle"]["macOS"]["files"]["Resources/PrivacyInfo.xcprivacy"],
+            json!("PrivacyInfo.xcprivacy")
+        );
         for forbidden_host in [
             "api.openai.com",
             "api.anthropic.com",
@@ -1363,6 +1412,19 @@ mod tests {
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].path, "/Users/clinician/JaneDoe_MRN0012345.svs");
         assert!(pending.0.lock().unwrap().is_empty());
+
+        // Loop 11 P1-2: `osi_host_enabled_studios` also enforces Hub-only caller identity.
+        assert_eq!(
+            crate::enabled_studios_for_caller(&studio_wv).unwrap_err(),
+            "forbidden: hub-only command"
+        );
+        assert_eq!(
+            crate::enabled_studios_for_caller(&spoofed_wv).unwrap_err(),
+            "forbidden: hub-only command"
+        );
+        assert!(crate::enabled_studios_for_caller(&main_wv)
+            .expect("Hub main window may read enabled studios")
+            .contains(&"cytocount"));
     }
 
     #[test]

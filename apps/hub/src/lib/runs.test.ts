@@ -544,4 +544,93 @@ describe('sanitizeAuditText and buildContactSheetAudit', () => {
     expect(verifyContactSheetAudit(polluted)).toBe(false);
     expect(verifyContactSheetAudit(nestedPolluted)).toBe(false);
   });
+
+  it('Loop 11 P0-2 & P2-2: redacts clinical PHI folder segments, short stems, and blinded conditions, hashes clinical filenames, rejects forged/contradictory audits, and never fabricates blindedAtReview', () => {
+    const clinicalLeaky: HubRun = {
+      ...flow,
+      runId: 'run_JaneDoe_MRN8821',
+      title: 'JaneDoe_MRN8821 histology Treated_HighDose',
+      privacyTier: 'strict_offline',
+      clinicalStrictOffline: true,
+      blinded: true,
+      items: [
+        {
+          ...flow.items[0]!,
+          sampleId: 'S01',
+          artifactId: 'art_phi_01',
+          fileName: 'P42.svs',
+          path: '/Users/dr_smith/JaneDoe_MRN8821/P42.svs',
+          clinical: true,
+          decision: 'rejected',
+          decisionReason: 'JaneDoe_MRN8821 blurry on P42; arm Treated_HighDose',
+        },
+      ],
+      design: {
+        schemaVersion: 'design.v1',
+        experimentalUnit: 'patient',
+        unitVsCondition: 'nested',
+        source: 'user_confirmed',
+        samples: [{ sampleId: 'S01', unitId: 'JaneDoe_MRN8821', condition: 'Treated_HighDose', role: 'test' }],
+      },
+      reviews: [],
+    };
+
+    const audit = buildContactSheetAudit(clinicalLeaky);
+    const json = buildContactSheetAuditJson(clinicalLeaky);
+    const fileName = buildContactSheetAuditFileName(clinicalLeaky);
+
+    expect(audit.blinded).toBe(true);
+    expect(audit.clinicalStrictOffline).toBe(true);
+    expect(audit.redactedFilePaths).toBe(true);
+    expect(verifyContactSheetAudit(json)).toBe(true);
+    expect(json).not.toMatch(/JaneDoe_MRN8821|dr_smith|\bP42\b|Treated_HighDose/i);
+    expect(fileName).toMatch(/^audit-[0-9a-f]{12}\.qc-audit\.json$/);
+    expect(fileName).not.toContain('JaneDoe');
+
+    // Forged minimal payload with recomputed SHA-256 MUST be rejected
+    const minimalUnsigned = {
+      schema: 'osi.contact-sheet-audit/1',
+      studyState: 'EXPLORATORY',
+      samples: [],
+      summary: {},
+    };
+    const forgedMinimal = {
+      ...minimalUnsigned,
+      integritySha256: sha256Hex(canonicalJson(minimalUnsigned)),
+    };
+    expect(verifyContactSheetAudit(JSON.stringify(forgedMinimal))).toBe(false);
+
+    // Contradictory payload (blinded: true with leaked fileName OR wrong summary counts) with recomputed SHA-256 MUST be rejected
+    const { integritySha256: _origSig, ...baseUnsigned } = audit;
+    const leakedBlinded = {
+      ...baseUnsigned,
+      samples: [{ ...audit.samples[0]!, fileName: 'P42.svs' }],
+    };
+    expect(
+      verifyContactSheetAudit(
+        JSON.stringify({ ...leakedBlinded, integritySha256: sha256Hex(canonicalJson(leakedBlinded)) }),
+      ),
+    ).toBe(false);
+
+    const wrongSummary = {
+      ...baseUnsigned,
+      summary: { ...audit.summary, excludedCount: 0, approvedCount: 1 },
+    };
+    expect(
+      verifyContactSheetAudit(
+        JSON.stringify({ ...wrongSummary, integritySha256: sha256Hex(canonicalJson(wrongSummary)) }),
+      ),
+    ).toBe(false);
+
+    // P2-2: Unblinded qcComplete run with no review record must NOT fabricate blindedAtReview: true
+    const unblindedNoReview: HubRun = {
+      ...viability,
+      blinded: false,
+      qcComplete: true,
+      qcCompletedWhileBlinded: undefined,
+      reviews: [],
+    };
+    const unblindedAudit = buildContactSheetAudit(unblindedNoReview);
+    expect(unblindedAudit.samples.every((s) => s.blindedAtReview === null)).toBe(true);
+  });
 });

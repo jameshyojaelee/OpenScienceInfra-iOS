@@ -6,11 +6,13 @@ import {
   buildDesktopDeepLink,
   computeSha256Hex,
   diffAppPermissions,
+  getAppAccentHex,
   getAppRuntimeLane,
   loadVerifiedRegistry,
   probeAndResolveStudioBundleUrl,
   resolveStudioBundleUrl,
   verifyBundleSha256,
+  verifyPlatformEntrySha256,
   verifyRegistryCatalog,
   verifySignedRegistry,
   type RegistryV2,
@@ -39,8 +41,10 @@ describe('registryLoader (Web PWA R2 Decoupling & Registry v2 Verifier)', () => 
     expect(getAppRuntimeLane(sigcurve)).toBe('tier-0');
 
     const cyto = DEFAULT_R2_REGISTRY.apps.find((a) => a.id === 'cytocount')!;
-    expect(cyto.externalReference).toBe(true);
     expect(cyto.tags).toContain('external-reference');
+    expect(resolveStudioBundleUrl(cyto).externalReference).toBe(true);
+    expect(getAppAccentHex(cyto)).toBe('#34d399');
+    expect(DEFAULT_R2_REGISTRY).toEqual(publicRegistry);
 
     const labSkills = DEFAULT_R2_REGISTRY.apps.find((a) => a.id === 'lab-skills')!;
     expect(labSkills.version).toBe('0.1.0');
@@ -238,10 +242,157 @@ describe('registry signatures', () => {
 
   it('verifies a registry that the Rust host signed, with the key format the host stores', async () => {
     const registry = JSON.parse(RUST_REGISTRY) as RegistryV2;
-    const options = { nowIso: NOW, trustedKeys: RUST_TRUSTED_KEYS };
+    const options = {
+      nowIso: NOW,
+      trustedKeys: RUST_TRUSTED_KEYS,
+      allowedOrigins: ['https://example.invalid'],
+    };
     expect(await verifySignedRegistry(registry, options)).toMatchObject({ ok: true, signatureStatus: 'verified' });
     registry.apps[0]!.minHostVersion = '0.0.1';
     expect(await verifySignedRegistry(registry, options)).toMatchObject({ ok: false, code: 'INVALID_SIGNATURE' });
+  });
+
+  it('Loop 11 P0-5: enforces 2-of-3 Ed25519 signature threshold (distinct keyId & key bytes), allowlisted HTTPS origins, hostVersion, and entrySha256 verification', async () => {
+    // Generate 3 distinct Ed25519 keypairs
+    const makePair = async () =>
+      (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
+    const [k1, k2, k3] = await Promise.all([makePair(), makePair(), makePair()]);
+    const [pub1, pub2, pub3] = await Promise.all(
+      [k1, k2, k3].map(async (k) => hex(await crypto.subtle.exportKey('raw', k.publicKey))),
+    );
+    const trustedKeys = { 'key-1': pub1, 'key-2': pub2, 'key-3': pub3 };
+    const { targetsVersion, expiresIso } = DEFAULT_R2_REGISTRY.signing;
+    const signedBytes = new TextEncoder().encode(
+      canonicalJson({ targetsVersion, expiresIso, apps: DEFAULT_R2_REGISTRY.apps }),
+    );
+    const sig1 = hex(await crypto.subtle.sign({ name: 'Ed25519' }, k1.privateKey, signedBytes));
+    const sig2 = hex(await crypto.subtle.sign({ name: 'Ed25519' }, k2.privateKey, signedBytes));
+    const forgedSig = 'a'.repeat(128);
+
+    // 1 valid + 1 forged signature MUST fail 2-of-3 threshold!
+    const oneValidOneForged: RegistryV2 = {
+      ...DEFAULT_R2_REGISTRY,
+      signing: {
+        ...DEFAULT_R2_REGISTRY.signing,
+        signatures: [
+          { keyId: 'key-1', sigHex: sig1 },
+          { keyId: 'key-2', sigHex: forgedSig },
+        ],
+      },
+    };
+    expect(await verifySignedRegistry(oneValidOneForged, { nowIso: NOW, trustedKeys })).toMatchObject({
+      ok: false,
+      code: 'INVALID_SIGNATURE',
+      signatureStatus: 'invalid',
+    });
+
+    // Replaying the same keyId twice MUST fail 2-of-3 threshold!
+    const replaySameKey: RegistryV2 = {
+      ...DEFAULT_R2_REGISTRY,
+      signing: {
+        ...DEFAULT_R2_REGISTRY.signing,
+        signatures: [
+          { keyId: 'key-1', sigHex: sig1 },
+          { keyId: 'key-1', sigHex: sig1 },
+        ],
+      },
+    };
+    expect(await verifySignedRegistry(replaySameKey, { nowIso: NOW, trustedKeys })).toMatchObject({
+      ok: false,
+      code: 'INVALID_SIGNATURE',
+    });
+
+    // Two aliases pointing to identical public key bytes MUST NOT satisfy threshold=2!
+    const aliasedTrustedKeys = { 'alias-a': pub1, 'alias-b': pub1 };
+    const aliasedCatalog: RegistryV2 = {
+      ...DEFAULT_R2_REGISTRY,
+      signing: {
+        ...DEFAULT_R2_REGISTRY.signing,
+        signatures: [
+          { keyId: 'alias-a', sigHex: sig1 },
+          { keyId: 'alias-b', sigHex: sig1 },
+        ],
+      },
+    };
+    expect(
+      await verifySignedRegistry(aliasedCatalog, { nowIso: NOW, trustedKeys: aliasedTrustedKeys, threshold: 2 }),
+    ).toMatchObject({
+      ok: false,
+      code: 'INVALID_SIGNATURE',
+    });
+
+    // 2 distinct valid trusted signatures PASS 2-of-3 threshold!
+    const twoValid: RegistryV2 = {
+      ...DEFAULT_R2_REGISTRY,
+      signing: {
+        ...DEFAULT_R2_REGISTRY.signing,
+        signatures: [
+          { keyId: 'key-1', sigHex: sig1 },
+          { keyId: 'key-2', sigHex: sig2 },
+        ],
+      },
+    };
+    expect(await verifySignedRegistry(twoValid, { nowIso: NOW, trustedKeys })).toMatchObject({
+      ok: true,
+      signatureStatus: 'verified',
+    });
+
+    // verifyRegistryCatalog rejects untrusted attacker.invalid URL by default
+    const attackerCatalog: RegistryV2 = {
+      ...DEFAULT_R2_REGISTRY,
+      apps: DEFAULT_R2_REGISTRY.apps.map((a, idx) =>
+        idx === 0
+          ? {
+              ...a,
+              platforms: {
+                'web-r2': {
+                  url: 'https://attacker.invalid/sigcurve/index.html',
+                  sizeBytes: 123,
+                  sha256: 'b'.repeat(64),
+                },
+              },
+            }
+          : a,
+      ),
+    };
+    expect(verifyRegistryCatalog(attackerCatalog, { nowIso: NOW })).toMatchObject({
+      ok: false,
+      code: 'INVALID_SCHEMA',
+      signatureStatus: 'invalid',
+    });
+
+    // hostVersion enforcement: public/registry.json passes on 0.1.0, future minHostVersion is refused
+    expect(verifyRegistryCatalog(DEFAULT_R2_REGISTRY, { nowIso: NOW, hostVersion: '0.1.0' }).ok).toBe(true);
+    const futureHostCatalog: RegistryV2 = {
+      ...DEFAULT_R2_REGISTRY,
+      apps: DEFAULT_R2_REGISTRY.apps.map((a, idx) => (idx === 0 ? { ...a, minHostVersion: '0.9.0' } : a)),
+    };
+    expect(verifyRegistryCatalog(futureHostCatalog, { nowIso: NOW, hostVersion: '0.1.0' })).toMatchObject({
+      ok: false,
+      code: 'HOST_VERSION_UNSUPPORTED',
+    });
+
+    // verifyPlatformEntrySha256 separates HTML entry digest from directory digest
+    const htmlBytes = '<!doctype html><title>sigcurve</title>';
+    const htmlSha = await computeSha256Hex(htmlBytes);
+    const dirSha = 'c'.repeat(64);
+    expect(
+      (
+        await verifyPlatformEntrySha256(htmlBytes, {
+          url: 'https://bundles.openscienceinfra.com/sigcurve/0.3.2/index.html',
+          sha256: dirSha,
+        })
+      ).ok,
+    ).toBe(false);
+    expect(
+      (
+        await verifyPlatformEntrySha256(htmlBytes, {
+          url: 'https://bundles.openscienceinfra.com/sigcurve/0.3.2/index.html',
+          sha256: dirSha,
+          entrySha256: htmlSha,
+        })
+      ).ok,
+    ).toBe(true);
   });
 
   it('rejects placeholder, all-zero and unknown-key signatures under requireSignature, and marks them unverified_preview otherwise', async () => {

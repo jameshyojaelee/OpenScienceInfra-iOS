@@ -546,9 +546,8 @@ describe('keyboard review workflow, suppression, and undo stack', () => {
     expect(state.run.reviews).toHaveLength(1);
   });
 
-  it('undoes review decisions in LIFO order via U, Cmd+Z, Ctrl+Z, and Undo button, and restores identical audit digest', async () => {
-    const { state } = setup(flow);
-    const baselineAuditJson = buildContactSheetAuditJson(state.run);
+  it('undoes review decisions in LIFO order via U, Cmd+Z, Ctrl+Z, and Undo button while keeping Vault reviews strictly append-only', async () => {
+    const { state, onRecordReview } = setup(flow);
     await step(2);
     const [s1, s2, s3] = blindedSamples(flow);
     expect(disabled('undo-review')).toBe(true);
@@ -565,12 +564,14 @@ describe('keyboard review workflow, suppression, and undo stack', () => {
     await click(screen.getByTestId('reason-submit'));
     expect(findItem(state.run, s3!.item.sampleId).decision).toBe('rejected');
     expect(screen.getByTestId('undo-review').textContent).toContain('Undo (4)');
+    expect(onRecordReview).toHaveBeenCalledTimes(4);
+    const originalReviewIds = state.run.reviews.map((r) => r.reviewId);
 
     // Cmd+Shift+Z (Redo) must NOT trigger undo
     await pressGlobal('z', { metaKey: true, shiftKey: true });
     expect(findItem(state.run, s3!.item.sampleId).decision).toBe('rejected');
 
-    // Undo #4 with U -> s3 reverts to pending and regains focus
+    // Undo #4 with U -> s3 reverts to pending, regains focus, and persists a compensating Vault review
     await pressGlobal('u');
     expect(findItem(state.run, s3!.item.sampleId)).toMatchObject({ decision: 'pending', decisionReason: null });
     expect(document.activeElement).toBe(card(flow, s3!.item.sampleId));
@@ -585,12 +586,104 @@ describe('keyboard review workflow, suppression, and undo stack', () => {
     expect(findItem(state.run, s1!.item.sampleId).decision).toBe('approved');
     expect(document.activeElement).toBe(card(flow, s1!.item.sampleId));
 
-    // Undo #1 via legend Undo button -> s1 reverts to pending; audit JSON matches initial byte-for-byte
+    // Undo #1 via legend Undo button -> s1 reverts to pending; Vault + run.reviews retain all 4 originals + 4 retractions
     await click(screen.getByTestId('undo-review'));
     expect(findItem(state.run, s1!.item.sampleId).decision).toBe('pending');
     expect(disabled('undo-review')).toBe(true);
-    expect(state.run.reviews).toHaveLength(0);
-    expect(buildContactSheetAuditJson(state.run)).toBe(baselineAuditJson);
+    expect(onRecordReview).toHaveBeenCalledTimes(8);
+    expect(state.run.reviews).toHaveLength(8);
+    expect(state.run.reviews.slice(0, 4).map((r) => r.reviewId)).toEqual(originalReviewIds);
+    expect(state.run.reviews.slice(4).map((r) => r.supersedesReviewId)).toEqual([...originalReviewIds].reverse());
+    expect(verifyContactSheetAudit(buildContactSheetAuditJson(state.run))).toBe(true);
+  });
+
+  it('Loop 11 P0-1 & P1-1: fails closed when undo Vault write rejects, blocks Shift+key and off-grid button shortcuts, and guards strict_offline clipboard copy', async () => {
+    let failNextWrite = false;
+    const { state, onRecordReview, unmount } = setup(flow, {
+      onRecordReview: async () => {
+        if (failNextWrite) throw new Error('Disk full');
+      },
+    });
+    await step(2);
+    const [s1] = blindedSamples(flow);
+
+    // Shift+P, Shift+F, Shift+X, Shift+J, Shift+K, Shift+U must NOT fire QC actions
+    for (const key of ['P', 'A', 'F', 'X', 'J', 'K', 'U']) {
+      await pressGlobal(key, { shiftKey: true });
+    }
+    expect(onRecordReview).not.toHaveBeenCalled();
+
+    // Focusing an outside header button or DesignPanel switch must NOT trigger P/F/X on an off-screen card
+    const exportBtn = screen.getByTestId('export-qc-audit');
+    exportBtn.focus();
+    for (const key of ['p', 'a', 'f', 'x']) {
+      fireEvent.keyDown(exportBtn, { key });
+    }
+    expect(onRecordReview).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // Record a real decision, then force Vault write failure on undo -> state & stack stay intact
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await pressGlobal('p');
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('approved');
+    failNextWrite = true;
+    await pressGlobal('u');
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('approved');
+    expect(screen.getByTestId('qc-error').textContent).toContain('could not be saved');
+    expect(screen.getByTestId('undo-review').textContent).toContain('Undo (1)');
+
+    // Strict offline clinical run MUST block direct clipboard copy on Copy Audit JSON
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    unmount();
+    const clinicalRun: HubRun = {
+      ...flow,
+      privacyTier: 'strict_offline',
+      clinicalStrictOffline: true,
+    };
+    setup(clinicalRun);
+    await click(screen.getByTestId('copy-qc-audit'));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(screen.getByTestId('qc-error').textContent).toMatch(/Strict Offline Mode/i);
+  });
+
+  it('Loop 11 P0-1 & P2-1: invalidates overlapping undo snapshots after engine recompute updates metrics and syncs DesignPanel on in-place run changes', async () => {
+    const onRecompute = vi.fn(async (_run: HubRun, sampleIds: string[]) =>
+      Object.fromEntries(
+        sampleIds.map((id) => [
+          id,
+          { metrics: [{ key: 'cd69_pct', label: 'CD69+', value: 99.1, unit: '%' }] },
+        ]),
+      ),
+    );
+    const { state, rerender } = setup(flow, { onRecompute });
+    await step(3);
+    await click(screen.getByTestId(`fix-${number(flow, 'S04')}`));
+    fireEvent.change(screen.getByTestId('param-cd69PositiveThreshold'), { target: { value: '1450' } });
+    await click(screen.getByTestId('reapply-only-this'));
+    expect(onRecompute).toHaveBeenCalledTimes(1);
+    expect(findItem(state.run, 'S04').metrics[0]?.value).toBe(99.1);
+    // Overlapping undo entry was cleared so stale metrics cannot be restored over freshly recomputed results
+    expect(disabled('undo-review')).toBe(true);
+
+    // P2-1: updating run.design in-place (same runId) syncs DesignPanel inputs cleanly
+    const updatedRun: HubRun = {
+      ...state.run,
+      design: {
+        ...state.run.design!,
+        experimentalUnit: 'mouse',
+      },
+    };
+    rerender(
+      <ContactSheetQc
+        run={updatedRun}
+        onRunChange={(next) => {
+          state.run = next;
+        }}
+        onRecordReview={async () => {}}
+      />,
+    );
+    expect((screen.getByTestId('design-unit') as HTMLInputElement).value).toBe('mouse');
   });
 
   it('invalidates drawn spot checks when undoing a flagged triage sample and disables undo once QC closes', async () => {

@@ -476,6 +476,8 @@ export interface ReviewRecordV1 {
   reviewerApp: 'osi-hub';
   recordedAtIso: string;
   blindedAtReview: boolean;
+  /** Present on append-only compensating/retraction records superseding an earlier review. */
+  supersedesReviewId?: string;
 }
 
 export interface ReviewWrite {
@@ -502,6 +504,8 @@ export interface HubRun {
   spotCheckIds: string[] | null;
   confirmedSpotCheckIds: string[];
   qcComplete: boolean;
+  /** Recorded by `completeQc` so unreviewed auto-approved items never fabricate `blindedAtReview: true`. */
+  qcCompletedWhileBlinded?: boolean;
   items: RunSampleItem[];
   design: DesignSchemaV1 | null;
   ledgerEvents: LedgerEvent[];
@@ -810,6 +814,8 @@ export interface ReviewInput {
   decision: ReviewDecision;
   reason?: string;
   blindedAtReview: boolean;
+  /** Optional prior `reviewId` superseded by this append-only compensating record. */
+  supersedesReviewId?: string;
   /** For tests and replays. */
   now?: Date;
 }
@@ -820,6 +826,10 @@ export function buildReviewRecordV1(input: ReviewInput): ReviewWrite {
   if (input.decision === 'rejected' && reason === '') throw new Error('Give a reason for excluding this sample.');
   const now = input.now ?? new Date();
   const reviewId = uuidV7(now.getTime());
+  const supersedes =
+    typeof input.supersedesReviewId === 'string' && input.supersedesReviewId.trim()
+      ? sanitizeAuditText(input.supersedesReviewId, 64)
+      : undefined;
   return {
     path: `Reviews/${input.artifactId}/${reviewId}.json`,
     record: {
@@ -831,6 +841,7 @@ export function buildReviewRecordV1(input: ReviewInput): ReviewWrite {
       reviewerApp: 'osi-hub',
       recordedAtIso: now.toISOString(),
       blindedAtReview: input.blindedAtReview,
+      ...(supersedes ? { supersedesReviewId: supersedes } : {}),
     },
   };
 }
@@ -948,6 +959,7 @@ export function completeQc(run: HubRun): HubRun {
   return lockIfReady({
     ...run,
     qcComplete: true,
+    qcCompletedWhileBlinded: isBlinded(run),
     items: run.items.map((i) =>
       i.decision === 'pending' ? { ...i, decision: 'approved', decisionReason: 'Accepted after spot checks' } : i,
     ),
@@ -1182,39 +1194,120 @@ function escapeRegExpLiteral(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function collectRedactedFileTokens(items: readonly RunSampleItem[], canExpose: (item: RunSampleItem) => boolean): string[] {
-  const tokenSet = new Set<string>();
-  const addCandidate = (raw: string) => {
+const GENERIC_PATH_SEGMENTS: ReadonlySet<string> = new Set([
+  'users',
+  'home',
+  'var',
+  'tmp',
+  'opt',
+  'etc',
+  'usr',
+  'raw',
+  'data',
+  'osi-vault',
+  'imaging',
+  'cytometry',
+  'plasmids',
+  'chemistry',
+  'stats',
+  'figures',
+  'cellcounts',
+  'handoff',
+  'reviews',
+  'files',
+  'slides',
+  'runs',
+  'samples',
+  'documents',
+  'desktop',
+  'downloads',
+  'volumes',
+  'private',
+  'app',
+  'src',
+  'public',
+  'dist',
+]);
+
+interface RedactedTokenBuckets {
+  literalTokens: string[];
+  boundaryTokens: string[];
+}
+
+function collectRedactedAuditTokens(
+  run: HubRun,
+  canExpose: (item: RunSampleItem) => boolean,
+  opts: { blinded: boolean; runIsClinical: boolean; effectivePrivacyTier: PrivacyTier },
+): RedactedTokenBuckets {
+  const literalSet = new Set<string>();
+  const boundarySet = new Set<string>();
+
+  const addToken = (raw: string, allowShortBoundary: boolean) => {
     const trimmed = raw.trim();
     const stripped = stripUnpairedSurrogates(trimmed).replace(UNSAFE_AUDIT_CHARS_RE, '').trim();
     for (const candidate of [trimmed, stripped]) {
       if (!candidate) continue;
       const hasPathOrExt = /[./\\]/.test(candidate);
       if ((hasPathOrExt && candidate.length >= 4) || candidate.length >= 6) {
-        tokenSet.add(candidate);
+        literalSet.add(candidate);
+      } else if (allowShortBoundary && candidate.length >= 2) {
+        boundarySet.add(candidate);
       }
     }
   };
-  for (const item of items) {
+
+  for (const item of run.items) {
     if (canExpose(item)) continue;
+    const itemStrict = opts.runIsClinical || Boolean(item.clinical) || opts.effectivePrivacyTier === 'strict_offline';
     if (typeof item.path === 'string' && item.path.trim()) {
-      addCandidate(item.path);
-      addCandidate(item.path.replace(/\\/g, '/'));
+      const normalized = item.path.replace(/\\/g, '/');
+      addToken(item.path, false);
+      addToken(normalized, false);
+      const parts = normalized.split('/').filter(Boolean);
+      const dirSegments = parts.length > 1 ? parts.slice(0, -1) : [];
+      for (const seg of dirSegments) {
+        const cleanSeg = seg.trim();
+        if (cleanSeg.length < 3 || GENERIC_PATH_SEGMENTS.has(cleanSeg.toLowerCase())) continue;
+        if (itemStrict || cleanSeg.length >= 6 || /[0-9_-]/.test(cleanSeg)) {
+          addToken(cleanSeg, true);
+        }
+      }
     }
     if (typeof item.fileName === 'string' && item.fileName.trim()) {
-      addCandidate(item.fileName);
-      const dotIdx = item.fileName.indexOf('.');
-      const stem = dotIdx > 0 ? item.fileName.slice(0, dotIdx) : item.fileName;
-      if (stem.trim().length >= 6) addCandidate(stem);
+      addToken(item.fileName, false);
+      const firstDot = item.fileName.indexOf('.');
+      const lastDot = item.fileName.lastIndexOf('.');
+      if (firstDot > 0) addToken(item.fileName.slice(0, firstDot), true);
+      if (lastDot > 0 && lastDot !== firstDot) addToken(item.fileName.slice(0, lastDot), true);
+      if (firstDot <= 0) addToken(item.fileName, true);
     }
   }
-  return [...tokenSet].sort((a, b) => b.length - a.length);
+
+  if ((opts.blinded || opts.runIsClinical || opts.effectivePrivacyTier === 'strict_offline') && run.design) {
+    for (const sample of run.design.samples) {
+      if (typeof sample.condition === 'string' && sample.condition.trim().length >= 2) {
+        addToken(sample.condition, true);
+      }
+      if (typeof sample.unitId === 'string' && sample.unitId.trim().length >= 2) {
+        addToken(sample.unitId, true);
+      }
+    }
+  }
+
+  return {
+    literalTokens: [...literalSet].sort((a, b) => b.length - a.length),
+    boundaryTokens: [...boundarySet].sort((a, b) => b.length - a.length),
+  };
 }
 
-function redactForbiddenTokens(text: string, tokens: readonly string[]): string {
+function redactForbiddenTokens(text: string, tokens: RedactedTokenBuckets): string {
   let out = text;
-  for (const token of tokens) {
+  for (const token of tokens.literalTokens) {
     const pattern = new RegExp(escapeRegExpLiteral(token), 'gi');
+    out = out.replace(pattern, '[redacted]');
+  }
+  for (const token of tokens.boundaryTokens) {
+    const pattern = new RegExp(`(?<![A-Za-z0-9])${escapeRegExpLiteral(token)}(?![A-Za-z0-9])`, 'gi');
     out = out.replace(pattern, '[redacted]');
   }
   return out;
@@ -1225,6 +1318,7 @@ function redactForbiddenTokens(text: string, tokens: readonly string[]): string 
  * - Pure function of `run` (zero wall-clock `Date.now()` dependency; derives `lastRecordedAtIso` deterministically).
  * - Strictly withholds `fileName` and `path` whenever blinded OR under `summary_only` / `strict_offline` / clinical.
  * - Strictly withholds unblinded `sampleId`, `artifactId`, `artifactSha256`, `condition`, and `unitId` while blinded.
+ * - Scrubs path directory segments, short stems, and blinded conditions/unitIds from `runId`, `title`, and `decisionReason`.
  * - Neutralizes control/BiDi characters and spreadsheet formula prefixes across all text fields.
  * - Seals the unsigned canonical payload with `integritySha256` (RFC 8785 style SHA-256).
  */
@@ -1246,7 +1340,11 @@ export function buildContactSheetAudit(run: HubRun): ContactSheetAuditV1 {
     !item.clinical &&
     !itemHasClinicalExtension(item);
 
-  const redactedTokens = collectRedactedFileTokens(run.items, canExposeFilePaths);
+  const redactedTokens = collectRedactedAuditTokens(run, canExposeFilePaths, {
+    blinded,
+    runIsClinical,
+    effectivePrivacyTier,
+  });
 
   const safeRunId = sanitizeAuditText(redactForbiddenTokens(run.runId ?? '', redactedTokens), 120) || 'run';
   const safeStudioSlug =
@@ -1309,7 +1407,7 @@ export function buildContactSheetAudit(run: HubRun): ContactSheetAuditV1 {
       blindedAtReview: latestReview
         ? Boolean(latestReview.blindedAtReview)
         : run.qcComplete && item.decision === 'approved'
-          ? true
+          ? (run.qcCompletedWhileBlinded ?? (blinded ? true : null))
           : null,
       calibrationStatus,
       condition: blinded || !visibleCond ? null : sanitizeAuditText(visibleCond, 160) || null,
@@ -1398,18 +1496,32 @@ function hasOwnProtoKey(value: unknown): boolean {
   return Object.values(value).some(hasOwnProtoKey);
 }
 
-/** Safe flat download filename for a QC audit JSON export (never embeds sample filenames). */
+/** Safe flat download filename for a QC audit JSON export (never embeds sample filenames or clinical PHI). */
 export function buildContactSheetAuditFileName(run: HubRun): string {
   const blinded = isBlinded(run);
   const runIsClinical =
     Boolean(run.clinicalStrictOffline) || run.items.some((i) => Boolean(i.clinical) || itemHasClinicalExtension(i));
+  const effectivePrivacyTier: PrivacyTier =
+    runIsClinical || run.privacyTier === 'strict_offline'
+      ? 'strict_offline'
+      : run.privacyTier === 'open_local_default'
+        ? 'open_local_default'
+        : 'summary_only';
+  if (runIsClinical || effectivePrivacyTier === 'strict_offline') {
+    const seed = typeof run.runId === 'string' && run.runId.trim() ? run.runId.trim() : 'clinical';
+    return `audit-${sha256Hex(seed).slice(0, 12)}.qc-audit.json`;
+  }
   const canExpose = (item: RunSampleItem): boolean =>
     !blinded &&
-    run.privacyTier === 'open_local_default' &&
+    effectivePrivacyTier === 'open_local_default' &&
     !runIsClinical &&
     !item.clinical &&
     !itemHasClinicalExtension(item);
-  const tokens = collectRedactedFileTokens(run.items, canExpose);
+  const tokens = collectRedactedAuditTokens(run, canExpose, {
+    blinded,
+    runIsClinical,
+    effectivePrivacyTier,
+  });
   const scrubbed = redactForbiddenTokens(typeof run.runId === 'string' ? run.runId : '', tokens).replace(
     /\[redacted\]/gi,
     '',
@@ -1422,7 +1534,90 @@ export function buildContactSheetAuditFileName(run: HubRun): string {
   return `${slug || 'contact-sheet'}.qc-audit.json`;
 }
 
-/** Verifies schema tag and SHA-256 integrity digest of an `osi.contact-sheet-audit/1` payload or JSON string. */
+const AUDIT_TOP_LEVEL_KEYS: ReadonlySet<string> = new Set([
+  'blinded',
+  'clinicalStrictOffline',
+  'createdAtIso',
+  'integritySha256',
+  'lastRecordedAtIso',
+  'privacyTier',
+  'qcComplete',
+  'redactedFilePaths',
+  'referenceChecked',
+  'runId',
+  'samples',
+  'schema',
+  'studioSlug',
+  'studyState',
+  'summary',
+  'title',
+]);
+
+const AUDIT_SUMMARY_KEYS: ReadonlySet<string> = new Set([
+  'approvedCount',
+  'biologicalOutlierSamples',
+  'confirmedBiologicalUnits',
+  'decidedCount',
+  'excludedCount',
+  'flaggedCount',
+  'openTriageCount',
+  'pendingCount',
+  'spotChecksConfirmed',
+  'spotChecksRequired',
+  'technicalFlaggedSamples',
+  'totalSamples',
+]);
+
+const AUDIT_SAMPLE_KEYS: ReadonlySet<string> = new Set([
+  'artifactId',
+  'artifactSha256',
+  'blindedAtReview',
+  'calibrationStatus',
+  'condition',
+  'decision',
+  'decisionReason',
+  'fileName',
+  'flags',
+  'label',
+  'manualOverride',
+  'path',
+  'recomputePending',
+  'reviewCount',
+  'reviewId',
+  'reviewedAtIso',
+  'sampleId',
+  'spotChecked',
+  'unitId',
+]);
+
+const AUDIT_FLAG_KEYS: ReadonlySet<string> = new Set(['category', 'code', 'label']);
+
+function hasExactKeySet(obj: Record<string, unknown>, expected: ReadonlySet<string>): boolean {
+  const keys = Object.keys(obj);
+  if (keys.length !== expected.size) return false;
+  return keys.every((k) => expected.has(k));
+}
+
+function isNonNegInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+}
+
+function isNullableString(v: unknown): v is string | null {
+  return v === null || typeof v === 'string';
+}
+
+function isValidDecision(v: unknown): v is RunSampleItem['decision'] {
+  return v === 'pending' || v === 'approved' || v === 'needs_revision' || v === 'rejected';
+}
+
+function isValidCalibrationStatus(v: unknown): v is ContactSheetAuditSampleV1['calibrationStatus'] {
+  return v === 'measured' || v === 'bound' || v === 'refused' || v === 'not_needed';
+}
+
+/**
+ * Verifies closed schema, blinding/redaction invariants, summary parity, and SHA-256 integrity
+ * digest of an `osi.contact-sheet-audit/1` payload or JSON string.
+ */
 export function verifyContactSheetAudit(auditOrJson: ContactSheetAuditV1 | string): boolean {
   let doc: unknown = auditOrJson;
   if (typeof auditOrJson === 'string') {
@@ -1435,11 +1630,171 @@ export function verifyContactSheetAudit(auditOrJson: ContactSheetAuditV1 | strin
   if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return false;
   if (hasOwnProtoKey(doc)) return false;
   const record = doc as Record<string, unknown>;
+  if (!hasExactKeySet(record, AUDIT_TOP_LEVEL_KEYS)) return false;
   if (record.schema !== 'osi.contact-sheet-audit/1') return false;
-  if (!Array.isArray(record.samples) || typeof record.summary !== 'object' || record.summary === null) return false;
+
+  if (
+    typeof record.blinded !== 'boolean' ||
+    typeof record.clinicalStrictOffline !== 'boolean' ||
+    typeof record.qcComplete !== 'boolean' ||
+    typeof record.redactedFilePaths !== 'boolean' ||
+    typeof record.referenceChecked !== 'boolean'
+  ) {
+    return false;
+  }
+  if (
+    record.privacyTier !== 'summary_only' &&
+    record.privacyTier !== 'strict_offline' &&
+    record.privacyTier !== 'open_local_default'
+  ) {
+    return false;
+  }
   if (record.studyState !== 'EXPLORATORY' && record.studyState !== 'LOCKED' && record.studyState !== 'UNBLINDED') {
     return false;
   }
+  if (
+    typeof record.runId !== 'string' ||
+    record.runId.length === 0 ||
+    typeof record.studioSlug !== 'string' ||
+    record.studioSlug.length === 0 ||
+    typeof record.title !== 'string' ||
+    record.title.length === 0
+  ) {
+    return false;
+  }
+  if (
+    normalizeIsoTimestamp(record.createdAtIso) === null ||
+    normalizeIsoTimestamp(record.lastRecordedAtIso) === null
+  ) {
+    return false;
+  }
+
+  // Top-level privacy/blinding consistency
+  if (record.clinicalStrictOffline && (record.privacyTier !== 'strict_offline' || !record.redactedFilePaths)) {
+    return false;
+  }
+  if ((record.blinded || record.privacyTier !== 'open_local_default') && !record.redactedFilePaths) {
+    return false;
+  }
+  if (!record.redactedFilePaths && (record.blinded || record.clinicalStrictOffline || record.privacyTier !== 'open_local_default')) {
+    return false;
+  }
+
+  if (!Array.isArray(record.samples)) return false;
+  if (typeof record.summary !== 'object' || record.summary === null || Array.isArray(record.summary)) return false;
+  const summary = record.summary as Record<string, unknown>;
+  if (!hasExactKeySet(summary, AUDIT_SUMMARY_KEYS)) return false;
+  for (const key of AUDIT_SUMMARY_KEYS) {
+    if (key === 'confirmedBiologicalUnits') {
+      if (summary[key] !== null && !isNonNegInt(summary[key])) return false;
+    } else if (!isNonNegInt(summary[key])) {
+      return false;
+    }
+  }
+
+  let approvedCount = 0;
+  let flaggedCount = 0;
+  let excludedCount = 0;
+  let pendingCount = 0;
+  let openTriageCount = 0;
+  let technicalFlaggedSamples = 0;
+  let biologicalOutlierSamples = 0;
+  let spotChecksConfirmed = 0;
+
+  for (const rawSample of record.samples) {
+    if (typeof rawSample !== 'object' || rawSample === null || Array.isArray(rawSample)) return false;
+    const s = rawSample as Record<string, unknown>;
+    if (!hasExactKeySet(s, AUDIT_SAMPLE_KEYS)) return false;
+
+    if (
+      !isNullableString(s.artifactId) ||
+      !isNullableString(s.artifactSha256) ||
+      (s.blindedAtReview !== null && typeof s.blindedAtReview !== 'boolean') ||
+      !isValidCalibrationStatus(s.calibrationStatus) ||
+      !isNullableString(s.condition) ||
+      !isValidDecision(s.decision) ||
+      !isNullableString(s.decisionReason) ||
+      !isNullableString(s.fileName) ||
+      !Array.isArray(s.flags) ||
+      typeof s.label !== 'string' ||
+      s.label.length === 0 ||
+      typeof s.manualOverride !== 'boolean' ||
+      !isNullableString(s.path) ||
+      typeof s.recomputePending !== 'boolean' ||
+      !isNonNegInt(s.reviewCount) ||
+      !isNullableString(s.reviewId) ||
+      (s.reviewedAtIso !== null && normalizeIsoTimestamp(s.reviewedAtIso) === null) ||
+      !isNullableString(s.sampleId) ||
+      typeof s.spotChecked !== 'boolean' ||
+      !isNullableString(s.unitId)
+    ) {
+      return false;
+    }
+    if (s.artifactSha256 !== null && !/^[0-9a-f]{64}$/.test(s.artifactSha256)) return false;
+
+    // Blinding & redaction invariants per sample
+    if (record.blinded) {
+      if (
+        s.fileName !== null ||
+        s.path !== null ||
+        s.sampleId !== null ||
+        s.artifactId !== null ||
+        s.artifactSha256 !== null ||
+        s.condition !== null ||
+        s.unitId !== null
+      ) {
+        return false;
+      }
+    }
+    if (record.clinicalStrictOffline || record.privacyTier === 'strict_offline') {
+      if (s.fileName !== null || s.path !== null || s.unitId !== null) return false;
+    } else if (record.privacyTier !== 'open_local_default' || record.redactedFilePaths) {
+      if (s.fileName !== null || s.path !== null) return false;
+    }
+
+    let hasTech = false;
+    let hasBio = false;
+    for (const rawFlag of s.flags) {
+      if (typeof rawFlag !== 'object' || rawFlag === null || Array.isArray(rawFlag)) return false;
+      const f = rawFlag as Record<string, unknown>;
+      if (!hasExactKeySet(f, AUDIT_FLAG_KEYS)) return false;
+      if (f.category !== 'technical' && f.category !== 'biological_outlier') return false;
+      if (typeof f.code !== 'string' || f.code.length === 0 || typeof f.label !== 'string' || f.label.length === 0) {
+        return false;
+      }
+      if (f.category === 'technical') hasTech = true;
+      if (f.category === 'biological_outlier') hasBio = true;
+    }
+
+    if (s.decision === 'approved') approvedCount += 1;
+    else if (s.decision === 'needs_revision') flaggedCount += 1;
+    else if (s.decision === 'rejected') excludedCount += 1;
+    else pendingCount += 1;
+
+    const sampleNeedsTriage = s.flags.length > 0 || s.decision === 'needs_revision' || s.recomputePending;
+    const sampleDecided = s.decision === 'approved' || s.decision === 'rejected';
+    if (sampleNeedsTriage && !sampleDecided) openTriageCount += 1;
+    if (hasTech) technicalFlaggedSamples += 1;
+    if (hasBio) biologicalOutlierSamples += 1;
+    if (s.spotChecked) spotChecksConfirmed += 1;
+  }
+
+  // Exact summary count parity
+  if (
+    summary.totalSamples !== record.samples.length ||
+    summary.approvedCount !== approvedCount ||
+    summary.flaggedCount !== flaggedCount ||
+    summary.excludedCount !== excludedCount ||
+    summary.pendingCount !== pendingCount ||
+    summary.decidedCount !== approvedCount + excludedCount ||
+    summary.openTriageCount !== openTriageCount ||
+    summary.technicalFlaggedSamples !== technicalFlaggedSamples ||
+    summary.biologicalOutlierSamples !== biologicalOutlierSamples ||
+    summary.spotChecksConfirmed !== spotChecksConfirmed
+  ) {
+    return false;
+  }
+
   const digest = record.integritySha256;
   if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return false;
   const { integritySha256: _omitted, ...unsigned } = record;

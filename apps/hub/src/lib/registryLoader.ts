@@ -12,6 +12,7 @@
  */
 
 import type { OsiPrivacyFloor, OsiStorePermissions } from '@osi/mobile-kit';
+import publicRegistryJson from '../../public/registry.json';
 import { canonicalJson } from './runs';
 
 export type RegistryRuntime =
@@ -30,6 +31,8 @@ export interface RegistryPlatformArtifact {
   url: string;
   sizeBytes: number;
   sha256: string;
+  /** Optional exact SHA-256 of the entry resource (e.g. `index.html`) when `sha256` holds the directory digest. */
+  entrySha256?: string;
 }
 
 export interface RegistrySignature {
@@ -89,7 +92,8 @@ export type RegistryErrorCode =
   | 'REGISTRY_EXPIRED'
   | 'ROLLBACK_REJECTED'
   | 'HASH_MISMATCH'
-  | 'APP_REVOKED';
+  | 'APP_REVOKED'
+  | 'HOST_VERSION_UNSUPPORTED';
 
 export interface InstallVerificationResult {
   ok: boolean;
@@ -154,6 +158,10 @@ export interface VerifyRegistryOptions {
   storedTargetsVersion?: number;
   targetAppId?: string;
   allowRevokedInCatalog?: boolean;
+  /** Override allowed HTTPS bundle origins (defaults to R2 + GitHub Pages origins). */
+  allowedOrigins?: readonly string[];
+  /** Optional host semver (e.g. `"0.1.0"`); when provided, rejects entries whose `minHostVersion` exceeds it. */
+  hostVersion?: string;
 }
 
 /**
@@ -164,8 +172,13 @@ export type TrustedRegistryKeys = Readonly<Record<string, string | readonly numb
 
 export interface VerifySignedRegistryOptions extends VerifyRegistryOptions {
   trustedKeys?: TrustedRegistryKeys;
-  /** Refuse the catalog unless a trusted key signed it. Implied by `trustedKeys`. */
+  /** Refuse the catalog unless trusted keys signed it. Implied by `trustedKeys`. */
   requireSignature?: boolean;
+  /**
+   * Minimum distinct trusted keys (by both `keyId` and raw public key bytes) required to verify.
+   * Defaults to `2` when 2+ trusted keys are configured (2-of-N TUF threshold), or `1` when a single key is provided.
+   */
+  threshold?: number;
 }
 
 export const R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
@@ -193,6 +206,19 @@ export const APP_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   cytocount: 'CytoCount',
   'rdkit-sidecar': 'BondSmith RDKit Sidecar',
   'lab-skills': 'Lab Skills',
+};
+
+/** UI display accent colors aligned with `generated/studios.json` (kept outside signed `RegistryAppEntry`). */
+export const APP_ACCENT_HEX: Readonly<Record<string, string>> = {
+  sigcurve: '#60a5fa',
+  pstash: '#a78bfa',
+  flowcyto: '#38bdf8',
+  pixelogy: '#fbbf24',
+  bondsmith: '#fb7185',
+  figsmith: '#de7454',
+  cytocount: '#34d399',
+  'rdkit-sidecar': '#fb7185',
+  'lab-skills': '#60a5fa',
 };
 
 export const APP_DEFAULT_PERMISSIONS: Readonly<Record<string, RegistryAppPermissions>> = {
@@ -266,324 +292,11 @@ export const SIG_PLACEHOLDER_128 =
   '4f8a9c2e1b7d03f6a5c8e21490bd3f712a6c4e809f1b2d53a7c9e0145f8a2b3c' +
   '9d1e4f7a2c5b8013e6f9a2d4c7b0e3f5a8c1d4e7f0a3b6c9d2e5f8a1b4c7d0e3';
 
-export const DEFAULT_R2_REGISTRY: RegistryV2 = {
-  schemaVersion: 'registry.v2',
-  generatedAtIso: '2026-12-23T00:00:00Z',
-  signing: {
-    targetsVersion: 2,
-    expiresIso: '2027-12-31T23:59:59Z',
-    signatures: [
-      {
-        keyId: 'osi-release-ed25519-2026',
-        sigHex: SIG_PLACEHOLDER_128,
-      },
-    ],
-  },
-  apps: [
-    {
-      id: 'sigcurve',
-      displayName: 'SigCurve',
-      accentHex: '#0072B2',
-      version: '0.3.2',
-      tier: 'A',
-      discipline: 'analysis',
-      engineOwner: 'SigCurve',
-      runtime: 'web-wasm',
-      description: 'Zero-Rust Tier-0 biostatistics, 43 curve models, nonlinear regression & publication graphing.',
-      tags: ['tier-0', 'zero-rust', 'biostatistics', 'curve-fitting', 'prism'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/sigcurve/0.3.2/index.html`,
-          sizeBytes: 1_840_000,
-          sha256: '9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/SigCurve/`,
-          sizeBytes: 1_840_000,
-          sha256: '9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9',
-        },
-      },
-      manifestSha256: '9b16390d98b15ba77f04b692241b60e0f1ecd6ee7187f0f3f2d852bf106079c9',
-      toolManifestSha256: '1f2e3d4c5b6a798807162534435261708f9e0d1c2b3a495867768594a3b2c1d0',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/SigCurve',
-        commit: '0f4dab03dbdf8ae96a03c2816023259be958ae47',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.sigcurve,
-    },
-    {
-      id: 'pstash',
-      displayName: 'pStash',
-      accentHex: '#CC79A7',
-      version: '0.2.1',
-      tier: 'A',
-      discipline: 'biology',
-      engineOwner: 'pStash',
-      runtime: 'web-wasm',
-      description: 'Molecular cloning, plasmid maps, Gibson/Golden Gate assembly & Sanger sequencing trace checks.',
-      tags: ['tier-0', 'cloning', 'plasmids', 'genbank', 'sanger'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/pstash/0.2.1/index.html`,
-          sizeBytes: 4_120_000,
-          sha256: '1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/pStash/`,
-          sizeBytes: 4_120_000,
-          sha256: '1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11',
-        },
-      },
-      manifestSha256: '1ea3ffb0f6c5423400bbc826a15e468f7f4771af9628ea9e6514a0f76d919f11',
-      toolManifestSha256: '2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70819',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/pStash',
-        commit: '799189b529b2cb3503add7020b21433853e8f0b4',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.pstash,
-    },
-    {
-      id: 'flowcyto',
-      displayName: 'FlowCyto',
-      accentHex: '#56B4E9',
-      version: '0.1.13',
-      tier: 'A',
-      discipline: 'biology',
-      engineOwner: 'FlowCyto',
-      runtime: 'web-wasm',
-      description: 'Conventional flow, 64-detector spectral unmixing & CyTOF cytometry gating in WebAssembly.',
-      tags: ['tier-0', 'cytometry', 'fcs', 'spectral', 'gating'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/flowcyto/0.1.13/index.html`,
-          sizeBytes: 6_450_000,
-          sha256: 'ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/FlowCyto/`,
-          sizeBytes: 6_450_000,
-          sha256: 'ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c',
-        },
-      },
-      manifestSha256: 'ba1365ea0ddb4ca6b55405f3ec811063e3320fe0364631d4465f2cab05d0ed8c',
-      toolManifestSha256: '3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/FlowCyto',
-        commit: '41c1af5e0e631990e9c509af15fcd6ef92ff6576',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.flowcyto,
-    },
-    {
-      id: 'pixelogy',
-      displayName: 'Pixelogy',
-      accentHex: '#E69F00',
-      version: '0.2.0',
-      tier: 'A',
-      discipline: 'biology',
-      engineOwner: 'Pixelogy',
-      runtime: 'web-wasm',
-      description: 'Bio-imaging, 3D confocal, blots, gels & calibrated spatial ROI analysis (canonical um_per_px).',
-      tags: ['tier-0', 'imaging', 'microscopy', 'gels', 'blots'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/pixelogy/0.2.0/index.html`,
-          sizeBytes: 7_280_000,
-          sha256: 'a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/Pixelogy/`,
-          sizeBytes: 7_280_000,
-          sha256: 'a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee',
-        },
-      },
-      manifestSha256: 'a6a0de5d767e3b94763e517aa9a1b944d17ddbb9c0f37aef08faec36890461ee',
-      toolManifestSha256: '4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/Pixelogy',
-        commit: '1888ad49a346f1ef4cba34f918044bb54cb1f034',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.pixelogy,
-    },
-    {
-      id: 'bondsmith',
-      displayName: 'BondSmith',
-      accentHex: '#D55E00',
-      version: '0.4.0',
-      tier: 'A',
-      discipline: 'chemistry',
-      engineOwner: 'BondSmith',
-      runtime: 'web-wasm',
-      description: 'Publication chemical CAD, RDKit WASM descriptors & 120fps Bruker 1D NMR spectroscopy.',
-      tags: ['tier-0', 'chemistry', 'nmr', 'chemdraw', 'rdkit'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/bondsmith/0.4.0/index.html`,
-          sizeBytes: 11_900_000,
-          sha256: '0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/BondSmith/`,
-          sizeBytes: 11_900_000,
-          sha256: '0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51',
-        },
-      },
-      manifestSha256: '0aeaaedb724517808f9c5ffdf50b251936199937360179425e79f99bee789f51',
-      toolManifestSha256: '5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/BondSmith',
-        commit: '734133526e547afbaa931be2563aaffbeaa64fd5',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.bondsmith,
-    },
-    {
-      id: 'figsmith',
-      displayName: 'FigSmith',
-      accentHex: '#009E73',
-      version: '0.2.1',
-      tier: 'A',
-      discipline: 'analysis',
-      engineOwner: 'FigSmith',
-      runtime: 'web-wasm',
-      description: 'Scientific schematics, journal multi-panel plates & 60fps vector animations.',
-      tags: ['tier-0', 'figures', 'svg', 'biorender', 'plates'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/figsmith/0.2.1/index.html`,
-          sizeBytes: 34_800_000,
-          sha256: '0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/FigSmith/`,
-          sizeBytes: 34_800_000,
-          sha256: '0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15',
-        },
-      },
-      manifestSha256: '0a76f30e14f7b0e0d25ff189a92b3f92fc60248f1a818db59a945376186fae15',
-      toolManifestSha256: '6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/FigSmith',
-        commit: 'ba76044ea7c29ef0e4e9853cde22fe1faf2756e2',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS.figsmith,
-    },
-    {
-      id: 'cytocount',
-      displayName: 'CytoCount',
-      accentHex: '#009E73',
-      version: '2.7.2',
-      tier: 'A',
-      discipline: 'biology',
-      engineOwner: 'CytoCount',
-      runtime: 'web-wasm',
-      description: 'External/reference on-device brightfield and fluorescence cell counting studio.',
-      tags: ['tier-0', 'external-reference', 'cell-counting', 'viability'],
-      minHostVersion: '0.1.0',
-      platforms: {
-        'web-r2': {
-          url: `${R2_BUNDLES_ORIGIN}/cytocount/2.7.2/index.html`,
-          sizeBytes: 1_261_418,
-          sha256: '56d96e85171f8eda9694164ff2e34a1b0fef7ebf09606a4e812cd60ed11ec0ae',
-        },
-        'web-github-pages': {
-          url: `${GITHUB_PAGES_ORIGIN}/CytoCount/`,
-          sizeBytes: 1_261_418,
-          sha256: '56d96e85171f8eda9694164ff2e34a1b0fef7ebf09606a4e812cd60ed11ec0ae',
-        },
-      },
-      manifestSha256: '56d96e85171f8eda9694164ff2e34a1b0fef7ebf09606a4e812cd60ed11ec0ae',
-      toolManifestSha256: '7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/CytoCount',
-        commit: '0afc551',
-        attestation: 'external-reference',
-      },
-      revoked: false,
-      externalReference: true,
-      permissions: APP_DEFAULT_PERMISSIONS.cytocount,
-    },
-    {
-      id: 'rdkit-sidecar',
-      displayName: 'BondSmith RDKit Sidecar',
-      accentHex: '#D55E00',
-      version: '1.0.0',
-      tier: 'B',
-      discipline: 'chemistry',
-      engineOwner: 'BondSmith',
-      runtime: 'native-sidecar',
-      description: 'Native C++/Rust RDKit conformer, substructure & 1D NMR sidecar for OSI Desktop.',
-      tags: ['tier-1', 'native-sidecar', 'chemistry', 'rdkit', 'desktop'],
-      minHostVersion: '0.2.0',
-      platforms: {
-        'darwin-arm64': {
-          url: `${R2_BUNDLES_ORIGIN}/rdkit-sidecar/1.0.0/rdkit-sidecar-darwin-arm64.tar.gz`,
-          sizeBytes: 18_400_000,
-          sha256: '8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091',
-        },
-        'linux-x86_64': {
-          url: `${R2_BUNDLES_ORIGIN}/rdkit-sidecar/1.0.0/rdkit-sidecar-linux-x86_64.tar.gz`,
-          sizeBytes: 19_200_000,
-          sha256: '9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2',
-        },
-      },
-      manifestSha256: '8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091',
-      toolManifestSha256: '8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/BondSmith',
-        commit: '734133526e547afbaa931be2563aaffbeaa64fd5',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS['rdkit-sidecar'],
-    },
-    {
-      id: 'lab-skills',
-      displayName: 'Lab Skills',
-      accentHex: '#0072B2',
-      version: '0.1.0',
-      tier: 'C',
-      discipline: 'analysis',
-      engineOwner: 'lab-skills',
-      runtime: 'uv-python',
-      description: 'Reproducible wet-lab Python CLI pack (qPCR, gel quantification, TapeStation QC, cell counting) via Lane 3 Auto-UI.',
-      tags: ['tier-2', 'uv-python', 'auto-ui', 'qpcr', 'gel-quant', 'tapestation'],
-      minHostVersion: '0.2.0',
-      platforms: {
-        'any-python': {
-          url: `${R2_BUNDLES_ORIGIN}/lab-skills/0.1.0/lab-skills-0.1.0.tar.gz`,
-          sizeBytes: 1_240_000,
-          sha256: 'c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c',
-        },
-      },
-      manifestSha256: 'c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c',
-      toolManifestSha256: 'd2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d',
-      provenance: {
-        repo: 'https://github.com/jameshyojaelee/lab-skills',
-        commit: '20261223-lab-skills-v010',
-        attestation: 'slsa-v1-github-actions',
-      },
-      revoked: false,
-      permissions: APP_DEFAULT_PERMISSIONS['lab-skills'],
-    },
-  ],
-};
+/**
+ * Bundled fallback catalog imported 1:1 from `apps/hub/public/registry.json` with zero
+ * non-schema display keys injected, preserving exact canonical Ed25519 target bytes.
+ */
+export const DEFAULT_R2_REGISTRY: RegistryV2 = publicRegistryJson as unknown as RegistryV2;
 
 /** Classify an app entry into its architectural execution lane. */
 export function getAppRuntimeLane(app: Pick<RegistryAppEntry, 'runtime' | 'tier'>): RuntimeLane {
@@ -594,6 +307,10 @@ export function getAppRuntimeLane(app: Pick<RegistryAppEntry, 'runtime' | 'tier'
 
 export function getAppDisplayName(app: Pick<RegistryAppEntry, 'id' | 'displayName'>): string {
   return app.displayName ?? APP_DISPLAY_NAMES[app.id] ?? app.id;
+}
+
+export function getAppAccentHex(app: Pick<RegistryAppEntry, 'id' | 'accentHex'>): string {
+  return app.accentHex ?? APP_ACCENT_HEX[app.id] ?? '#60a5fa';
 }
 
 export function getAppPermissions(app: RegistryAppEntry): RegistryAppPermissions {
@@ -742,18 +459,56 @@ const SIG_HEX_128_RE = /^[0-9a-f]{128}$/i;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function isValidHttpsArtifactUrl(raw: unknown): raw is string {
+function parseSemverTuple(raw: string): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$/.exec(raw.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function compareSemver(a: string, b: string): number | null {
+  const ta = parseSemverTuple(a);
+  const tb = parseSemverTuple(b);
+  if (!ta || !tb) return null;
+  for (let i = 0; i < 3; i += 1) {
+    if (ta[i]! !== tb[i]!) return ta[i]! < tb[i]! ? -1 : 1;
+  }
+  return 0;
+}
+
+function buildAllowedOriginSet(allowedOrigins?: readonly string[]): ReadonlySet<string> {
+  if (!allowedOrigins) return ALLOWED_WEB_BUNDLE_ORIGINS;
+  const out = new Set<string>();
+  for (const raw of allowedOrigins) {
+    try {
+      const u = new URL(raw);
+      if (u.protocol === 'https:' && !u.username && !u.password && u.hostname.length > 0) {
+        out.add(u.origin);
+      }
+    } catch {
+      // Ignore invalid origin entries
+    }
+  }
+  return out;
+}
+
+function isValidHttpsArtifactUrl(raw: unknown, allowedOrigins: ReadonlySet<string>): raw is string {
   if (typeof raw !== 'string') return false;
   try {
     const u = new URL(raw);
-    return u.protocol === 'https:' && !u.username && !u.password && u.hostname.length > 0;
+    return (
+      u.protocol === 'https:' &&
+      !u.username &&
+      !u.password &&
+      u.hostname.length > 0 &&
+      allowedOrigins.has(u.origin)
+    );
   } catch {
     return false;
   }
 }
 
 /** The fields the Store reads from every entry, so that a malformed catalog cannot break it. */
-function isUsableEntry(value: unknown): value is RegistryAppEntry {
+function isUsableEntry(value: unknown, allowedOrigins: ReadonlySet<string>): value is RegistryAppEntry {
   if (!isRecord(value) || !isRecord(value.platforms) || !Array.isArray(value.tags)) return false;
   const platformEntries = Object.values(value.platforms);
   if (platformEntries.length === 0) return false;
@@ -769,21 +524,23 @@ function isUsableEntry(value: unknown): value is RegistryAppEntry {
     platformEntries.every(
       (p) =>
         isRecord(p) &&
-        isValidHttpsArtifactUrl(p.url) &&
+        isValidHttpsArtifactUrl(p.url, allowedOrigins) &&
         (p.sizeBytes === undefined ||
           (typeof p.sizeBytes === 'number' && Number.isSafeInteger(p.sizeBytes) && p.sizeBytes >= 0)) &&
         typeof p.sha256 === 'string' &&
-        SHA256_HEX_RE.test(p.sha256),
+        SHA256_HEX_RE.test(p.sha256) &&
+        (p.entrySha256 === undefined || (typeof p.entrySha256 === 'string' && SHA256_HEX_RE.test(p.entrySha256))),
     )
   );
 }
 
 /**
  * Registry checks that need no key:
- * - `schemaVersion === 'registry.v2'`, well-formed entries, and signature fields of the right shape
+ * - `schemaVersion === 'registry.v2'`, well-formed entries, allowlisted HTTPS origins, unique `app.id`, and signature fields of the right shape
  * - Rejects expired catalogs (`expiresIso <= now`) with `'REGISTRY_EXPIRED'`
  * - Rejects monotonic rollback (`targetsVersion < storedTargetsVersion`) with `'ROLLBACK_REJECTED'`
  * - Rejects revoked apps (`revoked: true`) with `'APP_REVOKED'`
+ * - Optionally enforces `minHostVersion <= hostVersion` when `options.hostVersion` is supplied
  *
  * This does not verify any signature, so `signatureStatus` is never `'verified'` here. Use
  * {@link verifySignedRegistry} for that.
@@ -826,8 +583,9 @@ export function verifyRegistryCatalog(
     return malformed('Registry catalog has no well-formed Ed25519 signature entries.', 'MISSING_SIGNATURES');
   }
   if (!Array.isArray(catalog.apps)) return malformed('Registry apps must be an array.');
-  const badIndex = catalog.apps.findIndex((app) => !isUsableEntry(app));
-  if (badIndex >= 0) return malformed(`Registry app #${badIndex + 1} is malformed.`);
+  const allowedOrigins = buildAllowedOriginSet(options.allowedOrigins);
+  const badIndex = catalog.apps.findIndex((app) => !isUsableEntry(app, allowedOrigins));
+  if (badIndex >= 0) return malformed(`Registry app #${badIndex + 1} is malformed or uses an untrusted bundle origin.`);
   const apps = catalog.apps as RegistryAppEntry[];
   const seenIds = new Set<string>();
   for (const app of apps) {
@@ -849,6 +607,24 @@ export function verifyRegistryCatalog(
     signatureStatus: 'unverified_preview',
     ...(revokedAppIds ? { revokedAppIds } : {}),
   });
+
+  if (options.hostVersion !== undefined) {
+    if (parseSemverTuple(options.hostVersion) === null) {
+      return refused('HOST_VERSION_UNSUPPORTED', `Invalid hostVersion: ${options.hostVersion}`);
+    }
+    const appsToCheck = options.targetAppId ? apps.filter((a) => a.id === options.targetAppId) : apps;
+    for (const app of appsToCheck) {
+      if (typeof app.minHostVersion === 'string' && app.minHostVersion.trim()) {
+        const cmp = compareSemver(options.hostVersion, app.minHostVersion);
+        if (cmp === null || cmp < 0) {
+          return refused(
+            'HOST_VERSION_UNSUPPORTED',
+            `App "${app.id}" requires host >= ${app.minHostVersion} (current: ${options.hostVersion}).`,
+          );
+        }
+      }
+    }
+  }
 
   const expiresMs = typeof expiresIso === 'string' ? Date.parse(expiresIso) : Number.NaN;
   const nowMs = options.nowIso ? Date.parse(options.nowIso) : Date.now();
@@ -897,17 +673,39 @@ function ownBytes(values: ArrayLike<number>): Uint8Array<ArrayBuffer> {
 const hexToBytes = (hex: string): Uint8Array<ArrayBuffer> =>
   ownBytes((hex.match(/../g) ?? []).map((pair) => Number.parseInt(pair, 16)));
 
+const bytesToHex = (bytes: Uint8Array): string =>
+  Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+
 function publicKeyBytes(key: string | readonly number[] | Uint8Array): Uint8Array<ArrayBuffer> | null {
   if (typeof key === 'string') return SHA256_HEX_RE.test(key) ? hexToBytes(key) : null;
   const isKey = key.length === 32 && Array.from(key).every((b) => Number.isInteger(b) && b >= 0 && b <= 255);
   return isKey ? ownBytes(key) : null;
 }
 
-/** Why no trusted key vouches for this catalog, or `null` when one does. */
-async function findSignatureProblem(registry: RegistryV2, trustedKeys: TrustedRegistryKeys): Promise<string | null> {
-  if (Object.keys(trustedKeys).length === 0) return 'No trusted registry key is configured.';
+/**
+ * Why trusted keys do not meet the required signing threshold for this catalog, or `null` when
+ * at least `threshold` distinct trusted keys (by both `keyId` and raw public key bytes) verify.
+ */
+async function findSignatureProblem(
+  registry: RegistryV2,
+  trustedKeys: TrustedRegistryKeys,
+  requestedThreshold?: number,
+): Promise<string | null> {
+  const trustedEntries = Object.entries(trustedKeys);
+  if (trustedEntries.length === 0) return 'No trusted registry key is configured.';
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return 'This browser cannot verify Ed25519 signatures here.';
+
+  const distinctValidKeyBytes = new Set<string>();
+  for (const [, rawKey] of trustedEntries) {
+    const parsed = publicKeyBytes(rawKey);
+    if (parsed) distinctValidKeyBytes.add(bytesToHex(parsed));
+  }
+  const threshold =
+    requestedThreshold !== undefined ? requestedThreshold : distinctValidKeyBytes.size >= 2 ? 2 : 1;
+  if (!Number.isSafeInteger(threshold) || threshold < 1) {
+    return `Invalid signature threshold: ${String(requestedThreshold)}.`;
+  }
 
   // The same bytes the desktop host checks: `Registry::targets_bytes` in osi-core.
   const { targetsVersion, expiresIso, signatures } = registry.signing;
@@ -915,6 +713,9 @@ async function findSignatureProblem(registry: RegistryV2, trustedKeys: TrustedRe
     new TextEncoder().encode(canonicalJson({ targetsVersion, expiresIso, apps: registry.apps })),
   );
   const reasons = new Set<string>();
+  const verifiedKeyIds = new Set<string>();
+  const verifiedKeyHexes = new Set<string>();
+
   for (const { keyId, sigHex } of signatures) {
     const hex = sigHex.toLowerCase();
     const key = Object.hasOwn(trustedKeys, keyId) ? publicKeyBytes(trustedKeys[keyId]!) : null;
@@ -923,23 +724,38 @@ async function findSignatureProblem(registry: RegistryV2, trustedKeys: TrustedRe
     } else if (!key) {
       reasons.add(`"${keyId}" is not a trusted registry key.`);
     } else {
+      const keyHex = bytesToHex(key);
+      if (verifiedKeyIds.has(keyId) || verifiedKeyHexes.has(keyHex)) {
+        continue;
+      }
       try {
         const publicKey = await subtle.importKey('raw', key, { name: 'Ed25519' }, false, ['verify']);
-        if (await subtle.verify({ name: 'Ed25519' }, publicKey, hexToBytes(hex), signedBytes)) return null;
-        reasons.add(`The "${keyId}" signature does not match this catalog.`);
+        if (await subtle.verify({ name: 'Ed25519' }, publicKey, hexToBytes(hex), signedBytes)) {
+          verifiedKeyIds.add(keyId);
+          verifiedKeyHexes.add(keyHex);
+          if (verifiedKeyIds.size >= threshold) return null;
+        } else {
+          reasons.add(`The "${keyId}" signature does not match this catalog.`);
+        }
       } catch {
         reasons.add(`The "${keyId}" signature could not be checked in this browser.`);
       }
     }
   }
-  return [...reasons].join(' ');
+  if (verifiedKeyIds.size > 0 && verifiedKeyIds.size < threshold) {
+    reasons.add(
+      `Signature threshold not met: ${verifiedKeyIds.size} valid signature(s) < required ${threshold}.`,
+    );
+  }
+  return [...reasons].join(' ') || `Signature threshold not met (${verifiedKeyIds.size}/${threshold}).`;
 }
 
 /**
  * {@link verifyRegistryCatalog}, plus a real Ed25519 check over the RFC 8785 canonical form of
- * `{ targetsVersion, expiresIso, apps }` when `trustedKeys` or `requireSignature` is set. One
- * signature from a trusted key is enough, as on the desktop host. Anything that cannot be checked
- * is refused with `'INVALID_SIGNATURE'`.
+ * `{ targetsVersion, expiresIso, apps }` when `trustedKeys` or `requireSignature` is set.
+ * Enforces TUF-style threshold signing (defaulting to 2-of-N when >=2 trusted keys are supplied,
+ * counting distinct `keyId` and distinct public key bytes). Anything that cannot be checked is
+ * refused with `'INVALID_SIGNATURE'`.
  *
  * With neither option the signature is not checked, and the result says `'unverified_preview'`.
  */
@@ -947,11 +763,11 @@ export async function verifySignedRegistry(
   catalog: unknown,
   options: VerifySignedRegistryOptions = {},
 ): Promise<RegistryVerificationResult> {
-  const { trustedKeys, requireSignature, ...catalogOptions } = options;
+  const { trustedKeys, requireSignature, threshold, ...catalogOptions } = options;
   const checked = verifyRegistryCatalog(catalog, catalogOptions);
   if (checked.signatureStatus === 'invalid' || (!trustedKeys && !requireSignature)) return checked;
 
-  const problem = await findSignatureProblem(catalog as RegistryV2, trustedKeys ?? {});
+  const problem = await findSignatureProblem(catalog as RegistryV2, trustedKeys ?? {}, threshold);
   if (problem !== null) {
     return {
       ok: false,
@@ -1110,6 +926,32 @@ export async function verifyBundleSha256(
     computedSha256: computed,
     expectedSha256: expected,
   };
+}
+
+/**
+ * Verify a downloaded platform entry resource (`index.html` or single-file archive).
+ * Uses `artifact.entrySha256` when provided; refuses validating an HTML entry URL against
+ * a multi-file directory hash (`artifact.sha256`) so directory-vs-file mismatches fail closed.
+ */
+export async function verifyPlatformEntrySha256(
+  data: Uint8Array | ArrayBuffer | string,
+  artifact: Pick<RegistryPlatformArtifact, 'url' | 'sha256' | 'entrySha256'>,
+): Promise<InstallVerificationResult> {
+  if (artifact.entrySha256) {
+    return verifyBundleSha256(data, artifact.entrySha256);
+  }
+  const cleanUrl = artifact.url.split(/[?#]/)[0]!.toLowerCase();
+  if (cleanUrl.endsWith('.html') || cleanUrl.endsWith('/')) {
+    return {
+      ok: false,
+      code: 'HASH_MISMATCH',
+      expectedSha256: artifact.sha256.trim().toLowerCase(),
+      computedSha256: await computeSha256Hex(data),
+      message:
+        'Platform entrySha256 is required to verify an HTML entry resource; platform.sha256 is a multi-file bundle directory digest.',
+    };
+  }
+  return verifyBundleSha256(data, artifact.sha256);
 }
 
 const PRIVACY_FLOOR_RANK: Readonly<Record<OsiPrivacyFloor, number>> = {
