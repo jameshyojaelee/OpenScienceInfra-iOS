@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, FilePlus2, FolderInput, Import, ShieldCheck, Wifi } from 'lucide-react';
+import { ChevronDown, FilePlus2, FolderInput, Import, Search, ShieldCheck, Wifi } from 'lucide-react';
 
 export function Wordmark() {
   return (
@@ -14,6 +14,32 @@ export function Wordmark() {
         <div className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-white">Open Science Infra</div>
       </div>
     </div>
+  );
+}
+
+export interface CommandPaletteTriggerProps {
+  open?: boolean;
+  onOpen: () => void;
+}
+
+export function CommandPaletteTrigger({ open = false, onOpen }: CommandPaletteTriggerProps) {
+  return (
+    <button
+      type="button"
+      data-testid="command-palette-trigger"
+      aria-label="Open command palette"
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-keyshortcuts="Meta+K Control+K /"
+      onClick={onOpen}
+      className="press-scale inline-flex h-10 items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 text-[12.5px] font-medium text-subtle hover:border-white/[0.2] hover:text-white"
+    >
+      <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span className="hidden md:inline">Search</span>
+      <kbd className="rounded border border-white/[0.12] bg-[#050608]/80 px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-medium text-muted">
+        ⌘K
+      </kbd>
+    </button>
   );
 }
 

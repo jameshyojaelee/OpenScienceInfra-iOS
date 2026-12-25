@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HandoffPayload, PickedFile } from '@osi/mobile-kit';
 import { Inbox, Plug, X } from 'lucide-react';
-import { AutoUiRenderer, type AutoUiRunResult } from './components/AutoUiRenderer';
+import { AUTO_UI_PACKS, AutoUiRenderer, type AutoUiRunResult } from './components/AutoUiRenderer';
+import { CommandPalette } from './components/CommandPalette';
 import { ConnectAiWizard } from './components/ConnectAiWizard';
 import { ContactSheetQc } from './components/ContactSheetQc';
 import { DisciplineTabs } from './components/DisciplineTabs';
 import { DropZoneHome } from './components/DropZoneHome';
 import { HandoffInbox, type LoadState } from './components/HandoffInbox';
-import { ImportMenu, StrictOfflineToggle, Wordmark } from './components/HubHeader';
+import { CommandPaletteTrigger, ImportMenu, StrictOfflineToggle, Wordmark } from './components/HubHeader';
 import { ImportSheet, type ImportItem } from './components/ImportSheet';
 import {
   HeaderInstallButton,
@@ -192,8 +193,10 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [recipeRunId, setRecipeRunId] = useState<string | null>(null);
   const [connectAiOpen, setConnectAiOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [pendingAiFix, setPendingAiFix] = useState<SampleOverride | null>(null);
   const [autoUiPackId, setAutoUiPackId] = useState<string | undefined>(undefined);
+  const [autoUiCapabilityId, setAutoUiCapabilityId] = useState<string | undefined>(undefined);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.runId === activeRunId) ?? null,
@@ -257,6 +260,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
     (pack: StarterPack) => {
       if (pack.apps.some((a) => a.slug === 'lab-skills')) {
         setAutoUiPackId('lab-skills');
+        setAutoUiCapabilityId(undefined);
       }
       setView('store');
       showNotice({
@@ -606,6 +610,13 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
             </nav>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            <CommandPaletteTrigger
+              open={commandPaletteOpen}
+              onOpen={() => {
+                platform.haptic('selection');
+                setCommandPaletteOpen(true);
+              }}
+            />
             <button
               type="button"
               data-testid="open-connect-ai"
@@ -648,6 +659,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           <StoreCatalog
             onOpenAutoUi={(app) => {
               setAutoUiPackId(app.id);
+              setAutoUiCapabilityId(undefined);
               setView('autoui');
             }}
             onOpenInContactSheet={handleOpenAutoUiResultInContactSheet}
@@ -655,7 +667,9 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           />
         ) : view === 'autoui' ? (
           <AutoUiRenderer
+            key={`${autoUiPackId ?? 'default'}:${autoUiCapabilityId ?? 'default'}`}
             packId={autoUiPackId}
+            initialCapabilityId={autoUiCapabilityId}
             onOpenInContactSheet={handleOpenAutoUiResultInContactSheet}
             onClose={() => setView('home')}
           />
@@ -750,6 +764,45 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
       </main>
 
       <InstallAppSheet install={pwaInstall} />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        studios={studios}
+        autoUiPacks={AUTO_UI_PACKS}
+        runs={runs}
+        vaultGroups={vaultGroups}
+        handoffs={handoffs}
+        currentView={view}
+        strictOffline={strictOffline}
+        onLaunchStudio={(slug) => {
+          launch(slug);
+        }}
+        onOpenAutoUiTool={(packId, capabilityId) => {
+          platform.haptic('selection');
+          setAutoUiPackId(packId);
+          setAutoUiCapabilityId(capabilityId);
+          setView('autoui');
+        }}
+        onOpenRun={(run) => {
+          platform.haptic('selection');
+          handleOpenContactSheet(run);
+        }}
+        onOpenVaultFile={(viewItem) => {
+          openVaultFile(viewItem);
+        }}
+        onOpenHandoff={(handoff) => {
+          openHandoff(handoff);
+        }}
+        onSwitchView={(nextView) => {
+          platform.haptic('selection');
+          setView(nextView);
+        }}
+        onOpenConnectAi={() => {
+          platform.haptic('selection');
+          setConnectAiOpen(true);
+        }}
+      />
 
       {connectAiOpen && (
         <div
