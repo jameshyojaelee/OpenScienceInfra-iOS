@@ -9,6 +9,9 @@ import {
   applyReview,
   applyTemplateReapply,
   blindedSamples,
+  buildContactSheetAudit,
+  buildContactSheetAuditFileName,
+  buildContactSheetAuditJson,
   buildReviewRecordV1,
   canonicalJson,
   chainLedgerEvents,
@@ -31,12 +34,14 @@ import {
   qcBlockers,
   qcProgress,
   resolveCalibration,
+  sanitizeAuditText,
   saveFolderPref,
   selectSpotCheckSamples,
   sha256Hex,
   unblindBlockers,
   unblindRun,
   uuidV7,
+  verifyContactSheetAudit,
   verifyLedgerChain,
   visibleCondition,
   type HubRun,
@@ -489,5 +494,54 @@ describe('ledger chain', () => {
     expect(verifyLedgerChain([])).toEqual({ status: 'empty' });
     const [{ prevHash: _p, entryHash: _e, ...bare }] = chainLedgerEvents([flow.ledgerEvents[0]!]) as [HubRun['ledgerEvents'][number]];
     expect(verifyLedgerChain([bare])).toEqual({ status: 'unchecked' });
+  });
+});
+
+describe('sanitizeAuditText and buildContactSheetAudit', () => {
+  it.each([
+    ['=1+1', "'=1+1"],
+    ['  +SUM(A1:A5) ', "'+SUM(A1:A5)"],
+    ['\t\r\n-3+4', "'-3+4"],
+    ['\u0000\u200B\u202E@IMPORTDATA("http://x")', "'@IMPORTDATA(\"http://x\")"],
+    ['|calc.exe', "'|calc.exe"],
+    ['Clean reason\r\n=second line', 'Clean reason =second line'],
+    ['Lone\ud800surrogate\udfffok', 'Lonesurrogateok'],
+    ['\u0000\u200B\u202E   ', ''],
+  ])('sanitizes %j -> %j and is idempotent', (raw, expected) => {
+    const once = sanitizeAuditText(raw);
+    expect(once).toBe(expected);
+    expect(sanitizeAuditText(once)).toBe(expected);
+  });
+
+  it('scrubs leaked filenames from title or decisionReason while blinded or summary_only', () => {
+    const leaky: HubRun = {
+      ...flow,
+      title: `QC of ${flow.items[0]!.fileName} at ${flow.items[0]!.path}`,
+      items: flow.items.map((it, idx) =>
+        idx === 0 ? { ...it, decision: 'rejected', decisionReason: `Corrupt header in ${it.fileName}` } : it,
+      ),
+    };
+    const audit = buildContactSheetAudit(leaky);
+    const json = buildContactSheetAuditJson(leaky);
+    expect(audit.studyState).toBe('EXPLORATORY');
+    expect(audit.lastRecordedAtIso).toBe('2026-12-22T09:17:05.000Z');
+    expect(verifyContactSheetAudit(json)).toBe(true);
+    expect(json).not.toContain(flow.items[0]!.fileName);
+    expect(json).not.toContain(flow.items[0]!.path);
+  });
+
+  it('produces safe flat filenames without leaking sample names and rejects malformed or prototype-polluted audit JSON', () => {
+    expect(buildContactSheetAuditFileName({ ...flow, runId: '../../donor1_unstimulated.fcs' })).toBe(
+      'contact-sheet.qc-audit.json',
+    );
+    expect(buildContactSheetAuditFileName({ ...flow, runId: '../../batch_42' })).toBe('batch_42.qc-audit.json');
+    expect(buildContactSheetAuditFileName({ ...flow, runId: '   ' })).toBe('contact-sheet.qc-audit.json');
+    expect(verifyContactSheetAudit('not json')).toBe(false);
+    expect(verifyContactSheetAudit('{"schema":"wrong/1"}')).toBe(false);
+    const valid = buildContactSheetAuditJson(flow);
+    const polluted = `{"__proto__":{"polluted":true},${valid.slice(1)}`;
+    const nestedPolluted = valid.replace('"summary":{', '"summary":{"__proto__":{"polluted":true},');
+    expect(verifyContactSheetAudit(polluted)).toBe(false);
+    expect(verifyContactSheetAudit(nestedPolluted)).toBe(false);
   });
 });

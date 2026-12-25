@@ -4,10 +4,14 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import {
   SAMPLE_RECENT_RUNS,
   blindedSamples,
+  buildContactSheetAudit,
+  buildContactSheetAuditJson,
   createRunFromDrop,
   findItem,
   inspectDroppedFiles,
   sampleLabel,
+  verifyContactSheetAudit,
+  type ContactSheetAuditV1,
   type HubRun,
   type ReviewWrite,
 } from '../lib/runs';
@@ -249,14 +253,14 @@ describe('triage', () => {
 describe('safe template re-apply', () => {
   const openFix = async (sampleId = 'S04', value = '1300') => {
     await step(3);
-    await press(card(flow, sampleId), 'f');
+    await click(screen.getByTestId(`fix-${number(flow, sampleId)}`));
     fireEvent.change(screen.getByTestId('param-cd69PositiveThreshold'), { target: { value } });
   };
 
   it('previews the impact of all three scopes and needs a real change', async () => {
     setup(flow);
     await step(3);
-    await press(card(flow, 'S04'), 'f');
+    await click(screen.getByTestId(`fix-${number(flow, 'S04')}`));
     const dialog = screen.getByRole('dialog');
     expect(within(dialog).getAllByTestId(/^reapply-(only|flagged|all)/).map((b) => b.textContent)).toEqual([
       'Only this sample1 sample will change. 0 hand-edited samples will be kept as is.',
@@ -390,4 +394,455 @@ it('opens a finished run read-only', () => {
   setup(viability);
   expect(screen.getByTestId('qc-complete')).toBeTruthy();
   expect(screen.getByTestId('blind-status').textContent).toBe('Unblinded');
+});
+
+describe('keyboard review workflow, suppression, and undo stack', () => {
+  const pressGlobal = async (key: string, opts: KeyboardEventInit = {}) => {
+    await act(async () => {
+      fireEvent.keyDown(window, { key, ...opts });
+    });
+  };
+
+  it('navigates with J/ArrowRight and K/ArrowLeft, clamps at boundaries, and shows the obsidian keyboard legend', async () => {
+    setup(flow);
+    await step(2);
+    const ordered = blindedSamples(flow);
+    const legend = screen.getByTestId('keyboard-legend');
+    expect(legend.textContent).toContain('Next');
+    expect(legend.textContent).toContain('Prev');
+    expect(legend.textContent).toContain('Pass');
+    expect(legend.textContent).toContain('Flag');
+    expect(legend.textContent).toContain('Exclude');
+    expect(legend.textContent).toContain('Undo');
+
+    // First card starts active; pressing K or ArrowLeft at index 0 clamps to Sample #01
+    expect(card(flow, ordered[0]!.item.sampleId).getAttribute('data-active')).toBe('true');
+    await pressGlobal('k');
+    expect(document.activeElement).toBe(card(flow, ordered[0]!.item.sampleId));
+    await pressGlobal('ArrowLeft');
+    expect(document.activeElement).toBe(card(flow, ordered[0]!.item.sampleId));
+
+    // J and ArrowRight step forward through shuffled samples
+    await pressGlobal('j');
+    expect(document.activeElement).toBe(card(flow, ordered[1]!.item.sampleId));
+    expect(card(flow, ordered[1]!.item.sampleId).getAttribute('data-active')).toBe('true');
+    await pressGlobal('ArrowRight');
+    expect(document.activeElement).toBe(card(flow, ordered[2]!.item.sampleId));
+    await pressGlobal('K');
+    expect(document.activeElement).toBe(card(flow, ordered[1]!.item.sampleId));
+    await pressGlobal('ArrowLeft');
+    expect(document.activeElement).toBe(card(flow, ordered[0]!.item.sampleId));
+
+    // Clamps cleanly at the last card
+    for (let i = 0; i < ordered.length + 3; i += 1) {
+      await pressGlobal('J');
+    }
+    const last = ordered[ordered.length - 1]!;
+    expect(document.activeElement).toBe(card(flow, last.item.sampleId));
+    expect(card(flow, last.item.sampleId).getAttribute('data-active')).toBe('true');
+  });
+
+  it('approves with P, flags for review with F, excludes with X, and queues flagged samples into triage', async () => {
+    const { state, onRecordReview } = setup(flow);
+    await step(2);
+    const [s1, s2, s3, s4] = blindedSamples(flow);
+
+    // P approves Sample #01 without needing prior card focus and advances to Sample #02
+    await pressGlobal('p');
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('approved');
+    expect(document.activeElement).toBe(card(flow, s2!.item.sampleId));
+
+    // F flags Sample #02 as needs_revision and advances to Sample #03
+    await pressGlobal('F');
+    expect(findItem(state.run, s2!.item.sampleId)).toMatchObject({
+      decision: 'needs_revision',
+      decisionReason: 'Flagged for review',
+    });
+    expect(document.activeElement).toBe(card(flow, s3!.item.sampleId));
+
+    // X opens mandatory exclusion ReasonDialog for Sample #03; submitting excludes and advances to Sample #04
+    await pressGlobal('x');
+    expect(screen.getByTestId('reason-dialog')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('reason-input'), { target: { value: 'Air bubble across optical window' } });
+    await click(screen.getByTestId('reason-submit'));
+    expect(findItem(state.run, s3!.item.sampleId)).toMatchObject({
+      decision: 'rejected',
+      decisionReason: 'Air bubble across optical window',
+    });
+    expect(document.activeElement).toBe(card(flow, s4!.item.sampleId));
+    expect(onRecordReview).toHaveBeenCalledTimes(3);
+
+    // Switching to Step 3 (Flagged Triage) includes the newly F-flagged sample
+    await step(3);
+    expect(card(state.run, s2!.item.sampleId).dataset.decision).toBe('needs_revision');
+  });
+
+  it('suppresses all shortcuts when typing in <input>, <textarea>, <select>, contenteditable, or when any modal is open', async () => {
+    const { state, onRecordReview } = setup(flow);
+
+    // 1. Step 1 <select>: shortcuts must not mutate samples
+    const selectEl = screen.getByTestId('reference-select');
+    selectEl.focus();
+    for (const key of ['j', 'k', 'p', 'f', 'x', 'u']) {
+      fireEvent.keyDown(selectEl, { key });
+    }
+    expect(onRecordReview).not.toHaveBeenCalled();
+
+    // 2. Step 2 with focus inside <input> (design-unit and design-table inputs)
+    await step(2);
+    const unitInput = screen.getByTestId('design-unit');
+    unitInput.focus();
+    for (const key of ['j', 'k', 'ArrowRight', 'ArrowLeft', 'p', 'f', 'x', 'u']) {
+      fireEvent.keyDown(unitInput, { key });
+    }
+    fireEvent.keyDown(unitInput, { key: 'z', metaKey: true });
+    fireEvent.keyDown(unitInput, { key: 'z', ctrlKey: true });
+    expect(onRecordReview).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // 3. Contenteditable region inside the document
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    editable.tabIndex = 0;
+    document.body.appendChild(editable);
+    editable.focus();
+    for (const key of ['p', 'f', 'x', 'j', 'k', 'u']) {
+      fireEvent.keyDown(editable, { key });
+    }
+    editable.remove();
+    expect(onRecordReview).not.toHaveBeenCalled();
+
+    // 4. External modal open ([role="dialog"][aria-modal="true"], e.g. CommandPalette / ConnectAiWizard)
+    const externalModal = document.createElement('div');
+    externalModal.setAttribute('role', 'dialog');
+    externalModal.setAttribute('aria-modal', 'true');
+    const modalBtn = document.createElement('button');
+    externalModal.appendChild(modalBtn);
+    document.body.appendChild(externalModal);
+    modalBtn.focus();
+    for (const key of ['p', 'f', 'x', 'j', 'k', 'u']) {
+      fireEvent.keyDown(modalBtn, { key });
+    }
+    fireEvent.keyDown(window, { key: 'p' });
+    externalModal.remove();
+    expect(onRecordReview).not.toHaveBeenCalled();
+
+    // 5. Internal ReasonDialog open (<textarea> and non-input modal buttons): P/F/J/K/U/Cmd+Z suppressed
+    await pressGlobal('p'); // 1st real decision on Sample #01
+    expect(onRecordReview).toHaveBeenCalledTimes(1);
+    await pressGlobal('x'); // Opens ReasonDialog for Sample #02
+    const reasonBox = screen.getByTestId('reason-input');
+    reasonBox.focus();
+    for (const key of ['p', 'f', 'j', 'k', 'u']) {
+      fireEvent.keyDown(reasonBox, { key });
+    }
+    fireEvent.keyDown(reasonBox, { key: 'z', metaKey: true });
+    // Focus Close button inside ReasonDialog and press P / Cmd+Z: still suppressed because modal is open
+    const closeBtn = within(screen.getByTestId('reason-dialog')).getByRole('button', { name: 'Close' });
+    closeBtn.focus();
+    fireEvent.keyDown(closeBtn, { key: 'p' });
+    fireEvent.keyDown(closeBtn, { key: 'z', metaKey: true });
+    expect(onRecordReview).toHaveBeenCalledTimes(1);
+    expect(state.run.reviews).toHaveLength(1);
+  });
+
+  it('undoes review decisions in LIFO order via U, Cmd+Z, Ctrl+Z, and Undo button, and restores identical audit digest', async () => {
+    const { state } = setup(flow);
+    const baselineAuditJson = buildContactSheetAuditJson(state.run);
+    await step(2);
+    const [s1, s2, s3] = blindedSamples(flow);
+    expect(disabled('undo-review')).toBe(true);
+
+    // 1. Approve s1, then overwrite s1 with Flag ('needs_revision'), flag s2, exclude s3
+    await pressGlobal('p');
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('approved');
+    await press(card(flow, s1!.item.sampleId), 'f');
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('needs_revision');
+    await press(card(flow, s2!.item.sampleId), 'f');
+    expect(findItem(state.run, s2!.item.sampleId).decision).toBe('needs_revision');
+    await press(card(flow, s3!.item.sampleId), 'x');
+    fireEvent.change(screen.getByTestId('reason-input'), { target: { value: 'Fluidics clog' } });
+    await click(screen.getByTestId('reason-submit'));
+    expect(findItem(state.run, s3!.item.sampleId).decision).toBe('rejected');
+    expect(screen.getByTestId('undo-review').textContent).toContain('Undo (4)');
+
+    // Cmd+Shift+Z (Redo) must NOT trigger undo
+    await pressGlobal('z', { metaKey: true, shiftKey: true });
+    expect(findItem(state.run, s3!.item.sampleId).decision).toBe('rejected');
+
+    // Undo #4 with U -> s3 reverts to pending and regains focus
+    await pressGlobal('u');
+    expect(findItem(state.run, s3!.item.sampleId)).toMatchObject({ decision: 'pending', decisionReason: null });
+    expect(document.activeElement).toBe(card(flow, s3!.item.sampleId));
+
+    // Undo #3 with Cmd+Z -> s2 reverts to pending
+    await pressGlobal('z', { metaKey: true });
+    expect(findItem(state.run, s2!.item.sampleId).decision).toBe('pending');
+    expect(document.activeElement).toBe(card(flow, s2!.item.sampleId));
+
+    // Undo #2 with Ctrl+Z -> s1 reverts to intermediate 'approved' decision (not straight to pending!)
+    await pressGlobal('z', { ctrlKey: true });
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('approved');
+    expect(document.activeElement).toBe(card(flow, s1!.item.sampleId));
+
+    // Undo #1 via legend Undo button -> s1 reverts to pending; audit JSON matches initial byte-for-byte
+    await click(screen.getByTestId('undo-review'));
+    expect(findItem(state.run, s1!.item.sampleId).decision).toBe('pending');
+    expect(disabled('undo-review')).toBe(true);
+    expect(state.run.reviews).toHaveLength(0);
+    expect(buildContactSheetAuditJson(state.run)).toBe(baselineAuditJson);
+  });
+
+  it('invalidates drawn spot checks when undoing a flagged triage sample and disables undo once QC closes', async () => {
+    const { state } = setup(flow);
+    await step(1);
+    await click(screen.getByTestId('reference-ok'));
+    await step(3);
+    for (const id of ['S04', 'S06', 'S09']) await press(card(flow, id), 'p');
+    await step(4);
+    expect(state.run.spotCheckIds).toHaveLength(5);
+
+    // Undo last flagged triage approval -> spot checks must invalidate so triage cannot be bypassed
+    await pressGlobal('u');
+    expect(findItem(state.run, 'S09').decision).toBe('pending');
+    expect(state.run.spotCheckIds).toBeNull();
+    expect(disabled('complete-qc')).toBe(true);
+
+    // Re-approve S09, confirm all 5 spot checks, and close QC -> undo must become unavailable
+    await step(3);
+    await press(card(flow, 'S09'), 'p');
+    await step(4);
+    for (let left = screen.queryAllByTestId('spot-ok'); left.length > 0; left = screen.queryAllByTestId('spot-ok')) {
+      await click(left[0]!);
+    }
+    await click(screen.getByTestId('complete-qc'));
+    expect(state.run.qcComplete).toBe(true);
+    await pressGlobal('u');
+    await pressGlobal('z', { metaKey: true });
+    expect(findItem(state.run, 'S09').decision).toBe('approved');
+  });
+});
+
+describe('deterministic Export QC Audit JSON, redaction, and sanitization', () => {
+  it('exports and copies deterministic canonical osi.contact-sheet-audit/1 JSON with verified SHA-256 and zero blinded leaks', async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const exported: Array<{ json: string; audit: ContactSheetAuditV1; fileName: string }> = [];
+    const { state } = setup(flow, {
+      onExportAudit: (json, audit, fileName) => {
+        exported.push({ json, audit, fileName });
+      },
+    });
+
+    await step(2);
+    const [first, second] = blindedSamples(flow);
+    await press(card(flow, first!.item.sampleId), 'p');
+    await press(card(flow, second!.item.sampleId), 'f');
+
+    await click(screen.getByTestId('export-qc-audit'));
+    await click(screen.getByTestId('copy-qc-audit'));
+
+    expect(exported).toHaveLength(1);
+    const { json, audit, fileName } = exported[0]!;
+    expect(fileName).toBe('run_example_tcell.qc-audit.json');
+    expect(writeText).toHaveBeenCalledWith(json);
+
+    // Deterministic across repeat calls
+    expect(buildContactSheetAuditJson(state.run)).toBe(json);
+    expect(verifyContactSheetAudit(json)).toBe(true);
+    expect(audit.schema).toBe('osi.contact-sheet-audit/1');
+    expect(audit.studyState).toBe('EXPLORATORY');
+    expect(audit.blinded).toBe(true);
+    expect(audit.redactedFilePaths).toBe(true);
+    expect(audit.summary).toMatchObject({
+      totalSamples: 12,
+      approvedCount: 1,
+      flaggedCount: 1,
+      excludedCount: 0,
+      pendingCount: 10,
+      decidedCount: 1,
+    });
+
+    // ZERO raw fileName, path, condition, donor unitId, file-order sampleId, or artifactId in blinded export!
+    expect(json).not.toMatch(/unstimulated|anti-?cd3|donor\d|\.fcs|Raw\/tcell|art_tcell|\bS\d\d\b/i);
+    for (const s of audit.samples) {
+      expect(s.fileName).toBeNull();
+      expect(s.path).toBeNull();
+      expect(s.condition).toBeNull();
+      expect(s.unitId).toBeNull();
+      expect(s.sampleId).toBeNull();
+      expect(s.artifactId).toBeNull();
+      expect(s.artifactSha256).toBeNull();
+    }
+    expect(audit.samples[0]).toMatchObject({
+      label: 'Sample #01',
+      decision: 'approved',
+      blindedAtReview: true,
+      reviewedAtIso: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    });
+
+    // Tampering with any field invalidates SHA-256 digest
+    const tampered = json.replace('"approvedCount":1', '"approvedCount":2');
+    expect(verifyContactSheetAudit(tampered)).toBe(false);
+  });
+
+  it('downloads via Blob object URL when no host onExportAudit hook is passed, and undoes multi-sample template re-apply', async () => {
+    const blobs: Blob[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) blobs.push(blob);
+      return 'blob:osi-hub-test/audit';
+    });
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    try {
+      const { state } = setup(flow);
+      // Apply multi-sample template change on S04 + S09, then undo it with Cmd+Z
+      await step(3);
+      await click(screen.getByTestId(`fix-${number(flow, 'S04')}`));
+      fireEvent.change(screen.getByTestId('param-cd69PositiveThreshold'), { target: { value: '1425' } });
+      await click(screen.getByTestId('reapply-flagged-same-reason'));
+      expect(findItem(state.run, 'S04').params.cd69PositiveThreshold).toBe(1425);
+      expect(findItem(state.run, 'S09').params.cd69PositiveThreshold).toBe(1425);
+
+      await act(async () => {
+        fireEvent.keyDown(window, { key: 'z', metaKey: true });
+      });
+      expect(findItem(state.run, 'S04').params.cd69PositiveThreshold).toBe(1200);
+      expect(findItem(state.run, 'S09').params.cd69PositiveThreshold).toBe(1200);
+
+      // Trigger browser Blob download path
+      await click(screen.getByTestId('export-qc-audit'));
+      expect(clickSpy).toHaveBeenCalledOnce();
+      expect(blobs).toHaveLength(1);
+      const downloadedText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blobs[0]!);
+      });
+      expect(downloadedText).toBe(buildContactSheetAuditJson(state.run));
+      expect(verifyContactSheetAudit(downloadedText)).toBe(true);
+    } finally {
+      clickSpy.mockRestore();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('keeps fileName and path strictly redacted after unblinding under summary_only and strict_offline, allowing them only under unblinded open_local_default', async () => {
+    // 1. Unblinded summary_only run (viability): conditions shown, fileName/path STILL strictly null!
+    const summaryAudit = buildContactSheetAudit(viability);
+    const summaryJson = buildContactSheetAuditJson(viability);
+    expect(summaryAudit).toMatchObject({
+      studyState: 'UNBLINDED',
+      blinded: false,
+      privacyTier: 'summary_only',
+      redactedFilePaths: true,
+    });
+    expect(summaryAudit.samples.every((s) => s.fileName === null && s.path === null)).toBe(true);
+    expect(summaryAudit.samples.some((s) => s.condition === 'Vehicle')).toBe(true);
+    expect(summaryJson).not.toMatch(/count_\d+\.tif|Raw\/viability/i);
+
+    // 2. Unblinded strict_offline / clinical (.svs) run — even if someone misconfigured privacyTier as open_local_default!
+    const clinicalUnblinded: HubRun = {
+      ...viability,
+      privacyTier: 'open_local_default',
+      clinicalStrictOffline: false,
+      items: viability.items.map((it, idx) => ({
+        ...it,
+        fileName: `patient_${idx + 1}.svs`,
+        path: `/PHI/slides/patient_${idx + 1}.svs`,
+      })),
+    };
+    const clinicalAudit = buildContactSheetAudit(clinicalUnblinded);
+    const clinicalJson = buildContactSheetAuditJson(clinicalUnblinded);
+    expect(clinicalAudit.privacyTier).toBe('strict_offline');
+    expect(clinicalAudit.clinicalStrictOffline).toBe(true);
+    expect(clinicalAudit.redactedFilePaths).toBe(true);
+    expect(clinicalAudit.samples.every((s) => s.fileName === null && s.path === null && s.unitId === null)).toBe(true);
+    expect(clinicalJson).not.toMatch(/patient_|\.svs|\/PHI\//i);
+
+    // 3. Blinded LOCKED run with open_local_default — STILL redacts fileName, path, and conditions while blinded!
+    const lockedBlinded: HubRun = {
+      ...viability,
+      studyState: 'LOCKED',
+      blinded: true,
+      privacyTier: 'open_local_default',
+    };
+    const lockedJson = buildContactSheetAuditJson(lockedBlinded);
+    expect(lockedJson).not.toMatch(/count_\d+\.tif|Raw\/viability|Vehicle|Drug 1/i);
+
+    // 4. Unblinded non-clinical open_local_default run — exposes sanitized fileName and path
+    const openUnblinded: HubRun = {
+      ...viability,
+      privacyTier: 'open_local_default',
+      clinicalStrictOffline: false,
+    };
+    const openAudit = buildContactSheetAudit(openUnblinded);
+    expect(openAudit.redactedFilePaths).toBe(false);
+    expect(openAudit.samples.every((s) => typeof s.fileName === 'string' && s.fileName.endsWith('.tif'))).toBe(true);
+    expect(verifyContactSheetAudit(openAudit)).toBe(true);
+  });
+
+  it('neutralizes spreadsheet formula injection, strips control/BiDi spoofing chars, and rejects invisible exclusion reasons', async () => {
+    const { state, onRecordReview } = setup(flow);
+    await step(3);
+    await press(card(flow, 'S06'), 'x');
+
+    // Invisible control + zero-width + BiDi override string must keep Exclude disabled
+    fireEvent.change(screen.getByTestId('reason-input'), {
+      target: { value: '  \u0000\u200B\u202E\u2066\uFEFF\t\r\n  ' },
+    });
+    expect(disabled('reason-submit')).toBe(true);
+    fireEvent.submit(screen.getByTestId('reason-input').closest('form')!);
+    expect(onRecordReview).not.toHaveBeenCalled();
+
+    // Formula injection with leading zero-width/BiDi/control bytes and newline breakout attempt
+    fireEvent.change(screen.getByTestId('reason-input'), {
+      target: { value: '\u0000\u202E  \t=CMD|\' /C calc\'!A0\r\n+SUM(A1:A2)' },
+    });
+    expect(disabled('reason-submit')).toBe(false);
+    await click(screen.getByTestId('reason-submit'));
+
+    const savedReason = findItem(state.run, 'S06').decisionReason!;
+    expect(savedReason).toBe("'=CMD|' /C calc'!A0 +SUM(A1:A2)");
+    expect(savedReason).not.toMatch(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\r\n\t]/);
+
+    // Adversarial unblinded open_local_default run with formula & BiDi payloads across title, condition, fileName, path
+    const adversarialRun: HubRun = {
+      ...viability,
+      privacyTier: 'open_local_default',
+      title: '\u202E@SUM(1,2)\u0000EvilStudy',
+      design: {
+        ...viability.design!,
+        samples: viability.design!.samples.map((s) => ({
+          ...s,
+          condition: '  -2+3+IMPORTXML("http://evil.invalid")',
+          unitId: 'culture1',
+        })),
+      },
+      items: viability.items.map((it, idx) => ({
+        ...it,
+        fileName: `\t+cmd_${idx}\u202Egpj.tif`,
+        path: `|shell/count_${idx}.tif`,
+        decisionReason: idx === 0 ? '  =HYPERLINK("http://evil.invalid")' : null,
+      })),
+    };
+    const audit = buildContactSheetAudit(adversarialRun);
+    const json = buildContactSheetAuditJson(adversarialRun);
+    expect(verifyContactSheetAudit(json)).toBe(true);
+    expect(audit.title).toBe("'@SUM(1,2)EvilStudy");
+    for (const s of audit.samples) {
+      expect(s.condition?.startsWith("'-2+3")).toBe(true);
+      expect(s.fileName?.startsWith("'+cmd_")).toBe(true);
+      expect(s.path?.startsWith("'|shell/")).toBe(true);
+      expect(s.fileName).not.toMatch(/\u202E|\t/);
+      if (s.decisionReason) {
+        expect(s.decisionReason.startsWith("'=HYPERLINK")).toBe(true);
+      }
+    }
+  });
 });

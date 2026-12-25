@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { ArrowLeft, Check, Dna, Eye, EyeOff, Lock, RefreshCw, Ruler, ScrollText, TriangleAlert, Wrench, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, Check, Copy, Dna, Download, Eye, EyeOff, Lock, RefreshCw, Ruler, ScrollText, TriangleAlert, Undo2, Wrench, X } from 'lucide-react';
 import {
   OKABE_ITO,
   REAPPLY_SCOPES,
@@ -8,6 +8,9 @@ import {
   applyReview,
   applyTemplateReapply,
   blindedSamples,
+  buildContactSheetAudit,
+  buildContactSheetAuditFileName,
+  buildContactSheetAuditJson,
   buildReviewRecordV1,
   completeQc,
   confirmDesign,
@@ -26,6 +29,7 @@ import {
   qcCodeLabel,
   qcProgress,
   sampleLabel,
+  sanitizeAuditText,
   seedFrom,
   seededRandom,
   studioName,
@@ -34,6 +38,7 @@ import {
   visibleCondition,
   type BlindedSample,
   type CalibrationInfo,
+  type ContactSheetAuditV1,
   type DesignSampleV1,
   type HubRun,
   type ParamValue,
@@ -44,6 +49,7 @@ import {
   type RunSampleItem,
   type SampleOverride,
 } from '../lib/runs';
+import { isEditableTarget } from './CommandPalette';
 import { StudyStateBadge } from './DropZoneHome';
 import { useDialog } from './RecipeShareDrawer';
 
@@ -57,6 +63,8 @@ export interface ContactSheetQcProps {
   onRecordReview: (review: ReviewWrite) => void | Promise<void>;
   /** Runs the engine again for these samples with the settings in `run`. */
   onRecompute?: (run: HubRun, sampleIds: string[]) => Promise<RecomputeUpdates>;
+  /** Optional host hook for downloading/persisting `osi.contact-sheet-audit/1` canonical JSON. */
+  onExportAudit?: (json: string, audit: ContactSheetAuditV1, fileName: string) => void | Promise<void>;
   onOpenRecipe?: (run: HubRun) => void;
   onClose?: () => void;
   /** Opens the fix dialog with these settings filled in, for example from an AI suggestion. A person still applies them. */
@@ -274,6 +282,7 @@ function ReasonDialog({
   onClose: () => void;
 }) {
   const [reason, setReason] = useState('');
+  const cleanReason = sanitizeAuditText(reason, 1000);
   const biologyOnly = item.flags.length > 0 && item.flags.every((f) => f.category === 'biological_outlier');
   return (
     <Modal title={title} testId="reason-dialog" onClose={onClose}>
@@ -281,7 +290,7 @@ function ReasonDialog({
         className="mt-2 flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          if (reason.trim()) onSubmit(reason);
+          if (cleanReason !== '') onSubmit(reason);
         }}
       >
         {biologyOnly && action === 'Exclude' && (
@@ -293,7 +302,7 @@ function ReasonDialog({
           Reason (required, saved with the review)
           <textarea autoFocus required rows={3} data-testid="reason-input" value={reason} onChange={(e) => setReason(e.target.value)} className="rounded-xl border border-white/[0.14] bg-black/40 p-3 text-[14px] text-ink" />
         </label>
-        <button type="submit" data-testid="reason-submit" disabled={reason.trim() === ''} className={PRIMARY}>{action}</button>
+        <button type="submit" data-testid="reason-submit" disabled={cleanReason === ''} className={PRIMARY}>{action}</button>
       </form>
     </Modal>
   );
@@ -529,18 +538,51 @@ function DesignPanel({ run, onConfirm, onUnblind }: { run: HubRun; onConfirm: (e
 
 type OpenDialog = { kind: 'fix' | 'exclude' | 'problem'; sampleId: string } | null;
 
+interface ReviewUndoEntry {
+  focusSampleId: string;
+  reviewId: string;
+  previousItems: ReadonlyArray<{ sampleId: string; item: RunSampleItem }>;
+  previousSpotCheckIds: string[] | null;
+  previousConfirmedSpotCheckIds: string[];
+}
+
+const KBD_CHIP =
+  'inline-flex min-w-[18px] items-center justify-center rounded border border-white/[0.13] bg-[#050608]/90 px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-medium text-subtle';
+
 /** Four-step QC with condition labels hidden: reference, contact sheet, flagged samples, spot checks. */
-export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, onOpenRecipe, onClose, initialFix = null }: ContactSheetQcProps) {
+export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, onExportAudit, onOpenRecipe, onClose, initialFix = null }: ContactSheetQcProps) {
   const [step, setStep] = useState<Step>(run.qcComplete ? 4 : run.referenceChecked ? 2 : 1);
   const [dialog, setDialog] = useState<OpenDialog>(initialFix && !run.qcComplete ? { kind: 'fix', sampleId: initialFix.sampleId } : null);
   const [error, setError] = useState<string | null>(null);
   const [referenceId, setReferenceId] = useState<string | null>(null);
   const [recomputing, setRecomputing] = useState(false);
+  const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<ReviewUndoEntry[]>([]);
+  const [auditCopyState, setAuditCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [auditExportState, setAuditExportState] = useState<'idle' | 'exported'>('idle');
   const latest = useRef(run);
+  const prevRunId = useRef(run.runId);
+  const undoStackRef = useRef<ReviewUndoEntry[]>([]);
   const saving = useRef(new Set<string>());
   const grid = useRef<HTMLUListElement>(null);
   useEffect(() => {
     latest.current = run;
+    if (prevRunId.current !== run.runId) {
+      prevRunId.current = run.runId;
+      undoStackRef.current = [];
+      setUndoStack([]);
+      setActiveSampleId(null);
+      setDialog(null);
+      setError(null);
+      setStep(run.qcComplete ? 4 : run.referenceChecked ? 2 : 1);
+    } else if (run.qcComplete || run.studyState !== 'EXPLORATORY') {
+      if (undoStackRef.current.length > 0) {
+        undoStackRef.current = [];
+        setUndoStack([]);
+      }
+    }
+    setAuditCopyState('idle');
+    setAuditExportState('idle');
   }, [run]);
 
   const samples = useMemo(() => blindedSamples(run), [run]);
@@ -548,6 +590,7 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
   const progress = qcProgress(run);
   const blockers = qcBlockers(run);
   const waiting = run.items.filter((i) => i.recomputePending).map((i) => i.sampleId);
+  const isQcOpen = !run.qcComplete && run.studyState === 'EXPLORATORY';
 
   // Reviews are saved asynchronously, so changes always build on the newest run, not the rendered one.
   const update = (change: (current: HubRun) => HubRun) => {
@@ -572,7 +615,13 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
   });
 
   /** Saves the review first, and changes the run only when that worked. */
-  const record = async (sampleId: string, decision: ReviewDecision, reason: string, then: (current: HubRun) => HubRun = (r) => r): Promise<boolean> => {
+  const record = async (
+    sampleId: string,
+    decision: ReviewDecision,
+    reason: string,
+    then: (current: HubRun) => HubRun = (r) => r,
+    affectedIds: readonly string[] = [sampleId],
+  ): Promise<boolean> => {
     if (saving.current.has(sampleId)) return false;
     saving.current.add(sampleId);
     try {
@@ -589,7 +638,18 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
       } catch {
         throw new Error(`The review of ${sampleLabel(latest.current, sampleId)} could not be saved, so nothing changed. Try again.`);
       }
+      const beforeCommit = latest.current;
+      const undoEntry: ReviewUndoEntry = {
+        focusSampleId: sampleId,
+        reviewId: review.record.reviewId,
+        previousItems: affectedIds.map((id) => ({ sampleId: id, item: findItem(beforeCommit, id) })),
+        previousSpotCheckIds: beforeCommit.spotCheckIds,
+        previousConfirmedSpotCheckIds: beforeCommit.confirmedSpotCheckIds,
+      };
       update(change);
+      const nextStack = [...undoStackRef.current, undoEntry];
+      undoStackRef.current = nextStack;
+      setUndoStack(nextStack);
       setError(null);
       return true;
     } catch (e) {
@@ -624,38 +684,212 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
     const { changes, affectedIds, summary } = previewTemplateReapply(latest.current, { sampleId, params }, scope);
     setDialog(null);
     const reason = `Settings changed: ${changes.map((c) => `${c.key} ${c.from} to ${c.to}`).join(', ')}. ${summary}`;
-    if (await record(sampleId, 'needs_revision', reason, (r) => applyTemplateReapply(r, { sampleId, params }, scope))) await recompute(affectedIds);
+    if (
+      await record(
+        sampleId,
+        'needs_revision',
+        reason,
+        (r) => applyTemplateReapply(r, { sampleId, params }, scope),
+        affectedIds,
+      )
+    ) {
+      await recompute(affectedIds);
+    }
   };
 
   const focusCard = (sampleId: string | undefined) => {
+    if (!sampleId) return;
     const label = samples.find((s) => s.item.sampleId === sampleId)?.label;
-    if (label) grid.current?.querySelector<HTMLElement>(`[data-testid="contact-card-${cardNumber(label)}"]`)?.focus();
-  };
-
-  const visible = step === 3 ? samples.filter((s) => needsTriage(s.item)) : samples;
-  const accept = async (sampleId: string) => {
-    if (!(await record(sampleId, 'approved', ''))) return;
-    const from = visible.findIndex((s) => s.item.sampleId === sampleId);
-    const rest = [...visible.slice(from + 1), ...visible.slice(0, from)];
-    focusCard(rest.find((s) => !isDecided(findItem(latest.current, s.item.sampleId)))?.item.sampleId);
-  };
-
-  const onCardKey = (e: ReactKeyboardEvent, sampleId: string) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-    const at = visible.findIndex((s) => s.item.sampleId === sampleId);
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-      e.preventDefault();
-      focusCard(visible[at + (e.key === 'ArrowRight' ? 1 : -1)]?.item.sampleId);
-      return;
+    if (label) {
+      grid.current?.querySelector<HTMLElement>(`[data-testid="contact-card-${cardNumber(label)}"]`)?.focus();
     }
-    if (run.qcComplete) return;
-    const key = e.key.toLowerCase();
-    if (key !== 'a' && key !== 'f' && key !== 'x') return;
-    // Without this, the letter would be typed into the dialog that opens.
-    e.preventDefault();
-    if (key === 'a') void accept(sampleId);
-    else setDialog({ kind: key === 'f' ? 'fix' : 'exclude', sampleId });
   };
+
+  const visible = useMemo(
+    () => (step === 3 ? samples.filter((s) => needsTriage(s.item)) : samples),
+    [samples, step],
+  );
+  const currentActiveSampleId = useMemo(
+    () =>
+      visible.some((s) => s.item.sampleId === activeSampleId)
+        ? activeSampleId
+        : (visible[0]?.item.sampleId ?? null),
+    [activeSampleId, visible],
+  );
+
+  const advanceFrom = (sampleId: string, priorVisible: readonly BlindedSample[]) => {
+    const from = priorVisible.findIndex((s) => s.item.sampleId === sampleId);
+    const rest = (from >= 0 ? [...priorVisible.slice(from + 1), ...priorVisible.slice(0, from)] : priorVisible).filter(
+      (s) => s.item.sampleId !== sampleId,
+    );
+    const eligible = step === 3 ? rest.filter((s) => needsTriage(findItem(latest.current, s.item.sampleId))) : rest;
+    const nextPending = eligible.find((s) => findItem(latest.current, s.item.sampleId).decision === 'pending');
+    const nextUndecided = eligible.find((s) => !isDecided(findItem(latest.current, s.item.sampleId)));
+    const nextId = (nextPending ?? nextUndecided)?.item.sampleId;
+    if (nextId) {
+      setActiveSampleId(nextId);
+      focusCard(nextId);
+    }
+  };
+
+  const accept = async (sampleId: string) => {
+    const priorVisible = visible;
+    if (!(await record(sampleId, 'approved', ''))) return;
+    advanceFrom(sampleId, priorVisible);
+  };
+
+  const flagSample = async (sampleId: string) => {
+    const priorVisible = visible;
+    if (!(await record(sampleId, 'needs_revision', 'Flagged for review'))) return;
+    advanceFrom(sampleId, priorVisible);
+  };
+
+  const undoLastReview = () => {
+    if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
+    if (saving.current.size > 0 || recomputing) return;
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const entry = stack[stack.length - 1]!;
+    const remaining = stack.slice(0, -1);
+    undoStackRef.current = remaining;
+    setUndoStack(remaining);
+    update((current) => {
+      const prevMap = new Map(entry.previousItems.map((p) => [p.sampleId, p.item]));
+      const items = current.items.map((it) => prevMap.get(it.sampleId) ?? it);
+      const reviews = current.reviews.filter((r) => r.reviewId !== entry.reviewId);
+      const restoredBase: HubRun = { ...current, items, reviews };
+      const hasOpenTriage = qcProgress(restoredBase).openTriage > 0;
+      const invalidatesSpotChecks =
+        hasOpenTriage ||
+        Boolean(
+          current.spotCheckIds?.some((id) => {
+            if (!prevMap.has(id)) return false;
+            const it = items.find((x) => x.sampleId === id);
+            return (
+              !it ||
+              it.recomputePending ||
+              !(it.decision === 'approved' || (it.decision === 'pending' && it.flags.length === 0))
+            );
+          }),
+        );
+      return {
+        ...restoredBase,
+        spotCheckIds: invalidatesSpotChecks ? null : (current.spotCheckIds ?? entry.previousSpotCheckIds),
+        confirmedSpotCheckIds: invalidatesSpotChecks
+          ? []
+          : current.confirmedSpotCheckIds.filter(
+              (id) => !prevMap.has(id) || entry.previousConfirmedSpotCheckIds.includes(id),
+            ),
+      };
+    });
+    setError(null);
+    setActiveSampleId(entry.focusSampleId);
+    focusCard(entry.focusSampleId);
+  };
+
+  const handleExportAudit = async () => {
+    try {
+      const current = latest.current;
+      const audit = buildContactSheetAudit(current);
+      const json = buildContactSheetAuditJson(current);
+      const fileName = buildContactSheetAuditFileName(current);
+      if (onExportAudit) {
+        await onExportAudit(json, audit, fileName);
+      } else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      } else {
+        throw new Error('File download is unavailable here. Use Copy Audit JSON instead.');
+      }
+      setAuditExportState('exported');
+      setError(null);
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  };
+
+  const handleCopyAudit = async () => {
+    try {
+      const json = buildContactSheetAuditJson(latest.current);
+      await navigator.clipboard.writeText(json);
+      setAuditCopyState('copied');
+    } catch {
+      setAuditCopyState('failed');
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.repeat) return;
+      if (dialog !== null || document.querySelector('[role="dialog"][aria-modal="true"]') !== null) {
+        return;
+      }
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) {
+        return;
+      }
+
+      const lower = e.key.toLowerCase();
+      const isModUndo = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && lower === 'z';
+      const isPlainKey = !e.metaKey && !e.ctrlKey && !e.altKey;
+
+      if (isModUndo || (isPlainKey && lower === 'u')) {
+        if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
+        if (undoStackRef.current.length === 0) return;
+        e.preventDefault();
+        undoLastReview();
+        return;
+      }
+
+      if (!isPlainKey) return;
+      if (step !== 2 && step !== 3) return;
+      if (visible.length === 0) return;
+
+      const cardEl = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-card-number]') : null;
+      const cardNum = cardEl?.getAttribute('data-card-number') ?? null;
+      const fromCard = cardNum ? visible.find((s) => cardNumber(s.label) === cardNum)?.item.sampleId : undefined;
+      const targetId = fromCard ?? currentActiveSampleId ?? visible[0]?.item.sampleId;
+      if (!targetId) return;
+
+      const isNext = (e.key === 'ArrowRight' && !e.shiftKey) || lower === 'j';
+      const isPrev = (e.key === 'ArrowLeft' && !e.shiftKey) || lower === 'k';
+      if (isNext || isPrev) {
+        e.preventDefault();
+        const at = Math.max(0, visible.findIndex((s) => s.item.sampleId === targetId));
+        const nextIdx = Math.max(0, Math.min(visible.length - 1, at + (isNext ? 1 : -1)));
+        const nextSample = visible[nextIdx];
+        if (nextSample) {
+          setActiveSampleId(nextSample.item.sampleId);
+          focusCard(nextSample.item.sampleId);
+        }
+        return;
+      }
+
+      if (latest.current.qcComplete || latest.current.studyState !== 'EXPLORATORY') return;
+
+      if (lower === 'p' || lower === 'a') {
+        e.preventDefault();
+        setActiveSampleId(targetId);
+        void accept(targetId);
+      } else if (lower === 'f') {
+        e.preventDefault();
+        setActiveSampleId(targetId);
+        void flagSample(targetId);
+      } else if (lower === 'x') {
+        e.preventDefault();
+        setActiveSampleId(targetId);
+        setDialog({ kind: 'exclude', sampleId: targetId });
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const reference =
     samples.find((s) => s.item.sampleId === referenceId) ??
@@ -667,17 +901,23 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
     const blocker = acceptBlocker(run, item);
     const number = cardNumber(label);
     const condition = visibleCondition(run, item.sampleId);
+    const isActive = item.sampleId === currentActiveSampleId;
     return (
       <li key={item.artifactId}>
         <article
           role="group"
           tabIndex={0}
           aria-label={`${label}, ${DECISION_TEXT[item.decision]}`}
-          aria-keyshortcuts="A F X"
+          aria-keyshortcuts="J K ArrowRight ArrowLeft P A F X U Control+Z Meta+Z"
           data-testid={`contact-card-${number}`}
+          data-card-number={number}
+          data-active={isActive}
           data-decision={item.decision}
-          onKeyDown={(e) => onCardKey(e, item.sampleId)}
-          className={`glass flex h-full flex-col gap-2.5 rounded-2xl p-3.5 focus:border-sky-300/70 ${item.decision === 'rejected' ? 'opacity-60' : ''}`}
+          onFocus={() => setActiveSampleId(item.sampleId)}
+          onClick={() => setActiveSampleId(item.sampleId)}
+          className={`glass flex h-full flex-col gap-2.5 rounded-2xl p-3.5 transition-colors focus:border-sky-300/70 ${
+            isActive ? 'border-sky-300/45 shadow-[inset_0_1px_0_rgba(125,211,252,0.16)]' : ''
+          } ${item.decision === 'rejected' ? 'opacity-60' : ''}`}
         >
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-[14px] font-semibold text-white">{label}</h4>
@@ -695,10 +935,11 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
           {!run.qcComplete && (
             <div className="mt-auto flex flex-col gap-1.5 pt-1">
               {blocker && <p className="text-[12px] text-amber-200">{blocker}</p>}
-              <div className="grid grid-cols-3 gap-1.5">
-                <button type="button" data-testid={`accept-${number}`} disabled={blocker !== null} onClick={() => void accept(item.sampleId)} className={`${SECONDARY} !px-1`}>Accept <kbd aria-hidden="true" className="text-[11px] text-muted">A</kbd></button>
-                <button type="button" data-testid={`fix-${number}`} onClick={() => setDialog({ kind: 'fix', sampleId: item.sampleId })} className={`${SECONDARY} !px-1`}>Fix <kbd aria-hidden="true" className="text-[11px] text-muted">F</kbd></button>
-                <button type="button" data-testid={`exclude-${number}`} onClick={() => setDialog({ kind: 'exclude', sampleId: item.sampleId })} className={`${SECONDARY} !px-1`}>Exclude <kbd aria-hidden="true" className="text-[11px] text-muted">X</kbd></button>
+              <div className="grid grid-cols-4 gap-1">
+                <button type="button" data-testid={`accept-${number}`} disabled={blocker !== null} onClick={() => void accept(item.sampleId)} className={`${SECONDARY} !px-1 text-[12px]`}>Pass <kbd aria-hidden="true" className="text-[10.5px] text-muted">P</kbd></button>
+                <button type="button" data-testid={`flag-${number}`} onClick={() => void flagSample(item.sampleId)} className={`${SECONDARY} !px-1 text-[12px]`}>Flag <kbd aria-hidden="true" className="text-[10.5px] text-muted">F</kbd></button>
+                <button type="button" data-testid={`fix-${number}`} onClick={() => setDialog({ kind: 'fix', sampleId: item.sampleId })} className={`${SECONDARY} !px-1 text-[12px]`}>Fix</button>
+                <button type="button" data-testid={`exclude-${number}`} onClick={() => setDialog({ kind: 'exclude', sampleId: item.sampleId })} className={`${SECONDARY} !px-1 text-[12px]`}>Exclude <kbd aria-hidden="true" className="text-[10.5px] text-muted">X</kbd></button>
               </div>
             </div>
           )}
@@ -736,6 +977,40 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
               strict_offline
             </span>
           )}
+          <button
+            type="button"
+            data-testid="export-qc-audit"
+            onClick={() => void handleExportAudit()}
+            className={SECONDARY}
+          >
+            {auditExportState === 'exported' ? (
+              <Check className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+            ) : (
+              <Download className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span aria-live="polite">
+              {auditExportState === 'exported' ? 'Exported QC Audit JSON' : 'Export QC Audit JSON'}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-testid="copy-qc-audit"
+            onClick={() => void handleCopyAudit()}
+            className={SECONDARY}
+          >
+            {auditCopyState === 'copied' ? (
+              <Check className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+            ) : (
+              <Copy className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span aria-live="polite">
+              {auditCopyState === 'copied'
+                ? 'Copied Audit JSON'
+                : auditCopyState === 'failed'
+                  ? 'Copy failed'
+                  : 'Copy Audit JSON'}
+            </span>
+          </button>
           {onOpenRecipe && (
             <button type="button" data-testid="open-recipe" onClick={() => onOpenRecipe(run)} className={SECONDARY}>
               <ScrollText className="h-4 w-4" aria-hidden="true" />
@@ -832,10 +1107,65 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
         <section aria-label={STEPS[step - 1]!.label}>
           <p className="mb-3 text-[13px] text-muted">
             {step === 2
-              ? 'Samples are in random order. Accept, fix or exclude any that need it. Unflagged samples you leave alone are covered by the spot checks.'
+              ? 'Samples are in random order. Pass, flag, fix or exclude any that need it. Unflagged samples you leave alone are covered by the spot checks.'
               : 'Decide on each flagged sample. Technical flags are measurement faults. Biological outliers are real until shown otherwise, and are never excluded for you.'}
-            {!run.qcComplete && ' Select a card, then press A, F or X.'}
+            {!run.qcComplete && ' Navigate with J/K and press P, F or X.'}
           </p>
+          <div
+            data-testid="keyboard-legend"
+            aria-label="Keyboard review shortcuts"
+            className="mb-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-white/[0.08] bg-[#050608]/85 px-3.5 py-2 text-[12px] text-muted shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] backdrop-blur-md"
+          >
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5">
+              <span className="inline-flex items-center gap-1">
+                <kbd className={KBD_CHIP}>J</kbd>
+                <span aria-hidden="true" className="text-white/30">/</span>
+                <kbd className={KBD_CHIP}>→</kbd>
+                <span className="ml-0.5 text-subtle">Next</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <kbd className={KBD_CHIP}>K</kbd>
+                <span aria-hidden="true" className="text-white/30">/</span>
+                <kbd className={KBD_CHIP}>←</kbd>
+                <span className="ml-0.5 text-subtle">Prev</span>
+              </span>
+              {isQcOpen && (
+                <>
+                  <span aria-hidden="true" className="hidden h-3.5 w-px bg-white/[0.08] sm:inline-block" />
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className={KBD_CHIP}>P</kbd>
+                    <span className="ml-0.5 text-emerald-200/90">Pass</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className={KBD_CHIP}>F</kbd>
+                    <span className="ml-0.5 text-amber-200/90">Flag</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className={KBD_CHIP}>X</kbd>
+                    <span className="ml-0.5 text-rose-200/90">Exclude</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className={KBD_CHIP}>U</kbd>
+                    <span aria-hidden="true" className="text-white/30">/</span>
+                    <kbd className={KBD_CHIP}>⌘Z</kbd>
+                    <span className="ml-0.5 text-subtle">Undo</span>
+                  </span>
+                </>
+              )}
+            </div>
+            {isQcOpen && (
+              <button
+                type="button"
+                data-testid="undo-review"
+                disabled={undoStack.length === 0 || recomputing}
+                onClick={undoLastReview}
+                className="press-scale inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 text-[11.5px] font-medium text-ink hover:border-white/[0.22] disabled:opacity-40"
+              >
+                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Undo{undoStack.length > 0 ? ` (${undoStack.length})` : ''}</span>
+              </button>
+            )}
+          </div>
           {visible.length === 0 ? (
             <p data-testid="triage-empty" className="glass rounded-2xl p-5 text-[14px] text-subtle">No flagged samples.</p>
           ) : (
@@ -919,9 +1249,14 @@ export function ContactSheetQc({ run, onRunChange, onRecordReview, onRecompute, 
           action={dialog.kind === 'exclude' ? 'Exclude' : 'Send to triage'}
           onClose={() => setDialog(null)}
           onSubmit={(reason) => {
+            const targetId = dialog.sampleId;
+            const kind = dialog.kind;
+            const priorVisible = visible;
             setDialog(null);
-            void record(dialog.sampleId, dialog.kind === 'exclude' ? 'rejected' : 'needs_revision', reason).then((ok) => {
-              if (ok && dialog.kind === 'problem') setStep(3);
+            void record(targetId, kind === 'exclude' ? 'rejected' : 'needs_revision', reason).then((ok) => {
+              if (!ok) return;
+              if (kind === 'problem') setStep(3);
+              else advanceFrom(targetId, priorVisible);
             });
           }}
         />

@@ -744,6 +744,51 @@ export function countUnits(run: HubRun): { total: number; byCondition: Array<{ c
 
 // ---- Reviews ----------------------------------------------------------------------------------------
 
+// C0/C1 control characters, DEL, Unicode BiDi overrides/isolates, zero-width spoofing chars, BOM, and line/paragraph separators.
+// eslint-disable-next-line no-control-regex
+const UNSAFE_AUDIT_CHARS_RE = /[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060\u2066-\u2069\uFEFF]+/g;
+const FORMULA_PREFIX_RE = /^[=+\-@|]/;
+
+function stripUnpairedSurrogates(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < input.length ? input.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += input[i]! + input[i + 1]!;
+        i += 1;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      out += input[i]!;
+    }
+  }
+  return out;
+}
+
+/**
+ * Deterministic text sanitizer for review records and QC audit exports:
+ * - strips unpaired UTF-16 surrogates, ASCII C0/C1 control bytes, NUL bytes, and Unicode BiDi/zero-width spoofing chars;
+ * - collapses tabs/CR/LF and runs of whitespace into single spaces (preventing TSV/CSV row/cell breakout);
+ * - neutralizes leading spreadsheet formula triggers (`=`, `+`, `-`, `@`, `|`) with a leading `'`;
+ * - truncates cleanly on Unicode code-point boundaries.
+ */
+export function sanitizeAuditText(value: unknown, maxLength = 500): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = stripUnpairedSurrogates(value)
+    .replace(/[\t\r\n\u2028\u2029]+/g, ' ')
+    .replace(UNSAFE_AUDIT_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const safe = FORMULA_PREFIX_RE.test(cleaned) ? `'${cleaned}` : cleaned;
+  const codePoints = Array.from(safe);
+  if (maxLength > 0 && codePoints.length > maxLength) {
+    return `${codePoints.slice(0, Math.max(1, maxLength - 1)).join('')}…`;
+  }
+  return safe;
+}
+
 export interface ReviewInput {
   artifactId: string;
   decision: ReviewDecision;
@@ -755,7 +800,7 @@ export interface ReviewInput {
 
 export function buildReviewRecordV1(input: ReviewInput): ReviewWrite {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(input.artifactId)) throw new Error('Invalid artifact ID.');
-  const reason = (input.reason ?? '').trim();
+  const reason = sanitizeAuditText(input.reason ?? '', 1000);
   if (input.decision === 'rejected' && reason === '') throw new Error('Give a reason for excluding this sample.');
   const now = input.now ?? new Date();
   const reviewId = uuidV7(now.getTime());
@@ -1031,6 +1076,357 @@ export function verifyLedgerChain(events: readonly LedgerEvent[]): LedgerChainSt
     prevHash = event.entryHash;
   }
   return { status: 'verified', headHash: prevHash };
+}
+
+// ---- Deterministic Contact Sheet QC Audit Export (`osi.contact-sheet-audit/1`) ----------------------
+
+export interface ContactSheetAuditFlagV1 {
+  category: QcCategory;
+  code: string;
+  label: string;
+}
+
+export interface ContactSheetAuditSampleV1 {
+  artifactId: string | null;
+  artifactSha256: string | null;
+  blindedAtReview: boolean | null;
+  calibrationStatus: CalibrationInfo['status'] | 'not_needed';
+  condition: string | null;
+  decision: RunSampleItem['decision'];
+  decisionReason: string | null;
+  fileName: string | null;
+  flags: ContactSheetAuditFlagV1[];
+  label: string;
+  manualOverride: boolean;
+  path: string | null;
+  recomputePending: boolean;
+  reviewCount: number;
+  reviewId: string | null;
+  reviewedAtIso: string | null;
+  sampleId: string | null;
+  spotChecked: boolean;
+  unitId: string | null;
+}
+
+export interface ContactSheetAuditSummaryV1 {
+  approvedCount: number;
+  biologicalOutlierSamples: number;
+  confirmedBiologicalUnits: number | null;
+  decidedCount: number;
+  excludedCount: number;
+  flaggedCount: number;
+  openTriageCount: number;
+  pendingCount: number;
+  spotChecksConfirmed: number;
+  spotChecksRequired: number;
+  technicalFlaggedSamples: number;
+  totalSamples: number;
+}
+
+export interface ContactSheetAuditV1 {
+  blinded: boolean;
+  clinicalStrictOffline: boolean;
+  createdAtIso: string;
+  integritySha256: string;
+  lastRecordedAtIso: string;
+  privacyTier: PrivacyTier;
+  qcComplete: boolean;
+  redactedFilePaths: boolean;
+  referenceChecked: boolean;
+  runId: string;
+  samples: ContactSheetAuditSampleV1[];
+  schema: 'osi.contact-sheet-audit/1';
+  studioSlug: string;
+  studyState: StudyState;
+  summary: ContactSheetAuditSummaryV1;
+  title: string;
+}
+
+function normalizeIsoTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  try {
+    return new Date(ms).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+function itemHasClinicalExtension(item: Pick<RunSampleItem, 'fileName' | 'path'>): boolean {
+  return [item.fileName, item.path].some((name) =>
+    extensionCandidates(name ?? '').some((ext) => CLINICAL_EXTENSIONS.includes(ext)),
+  );
+}
+
+function escapeRegExpLiteral(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function collectRedactedFileTokens(items: readonly RunSampleItem[], canExpose: (item: RunSampleItem) => boolean): string[] {
+  const tokenSet = new Set<string>();
+  const addCandidate = (raw: string) => {
+    const trimmed = raw.trim();
+    const stripped = stripUnpairedSurrogates(trimmed).replace(UNSAFE_AUDIT_CHARS_RE, '').trim();
+    for (const candidate of [trimmed, stripped]) {
+      if (!candidate) continue;
+      const hasPathOrExt = /[./\\]/.test(candidate);
+      if ((hasPathOrExt && candidate.length >= 4) || candidate.length >= 6) {
+        tokenSet.add(candidate);
+      }
+    }
+  };
+  for (const item of items) {
+    if (canExpose(item)) continue;
+    if (typeof item.path === 'string' && item.path.trim()) {
+      addCandidate(item.path);
+      addCandidate(item.path.replace(/\\/g, '/'));
+    }
+    if (typeof item.fileName === 'string' && item.fileName.trim()) {
+      addCandidate(item.fileName);
+      const dotIdx = item.fileName.indexOf('.');
+      const stem = dotIdx > 0 ? item.fileName.slice(0, dotIdx) : item.fileName;
+      if (stem.trim().length >= 6) addCandidate(stem);
+    }
+  }
+  return [...tokenSet].sort((a, b) => b.length - a.length);
+}
+
+function redactForbiddenTokens(text: string, tokens: readonly string[]): string {
+  let out = text;
+  for (const token of tokens) {
+    const pattern = new RegExp(escapeRegExpLiteral(token), 'gi');
+    out = out.replace(pattern, '[redacted]');
+  }
+  return out;
+}
+
+/**
+ * Deterministic `osi.contact-sheet-audit/1` builder:
+ * - Pure function of `run` (zero wall-clock `Date.now()` dependency; derives `lastRecordedAtIso` deterministically).
+ * - Strictly withholds `fileName` and `path` whenever blinded OR under `summary_only` / `strict_offline` / clinical.
+ * - Strictly withholds unblinded `sampleId`, `artifactId`, `artifactSha256`, `condition`, and `unitId` while blinded.
+ * - Neutralizes control/BiDi characters and spreadsheet formula prefixes across all text fields.
+ * - Seals the unsigned canonical payload with `integritySha256` (RFC 8785 style SHA-256).
+ */
+export function buildContactSheetAudit(run: HubRun): ContactSheetAuditV1 {
+  const blinded = isBlinded(run);
+  const runIsClinical =
+    Boolean(run.clinicalStrictOffline) || run.items.some((i) => Boolean(i.clinical) || itemHasClinicalExtension(i));
+  const effectivePrivacyTier: PrivacyTier =
+    runIsClinical || run.privacyTier === 'strict_offline'
+      ? 'strict_offline'
+      : run.privacyTier === 'open_local_default'
+        ? 'open_local_default'
+        : 'summary_only';
+
+  const canExposeFilePaths = (item: RunSampleItem): boolean =>
+    !blinded &&
+    effectivePrivacyTier === 'open_local_default' &&
+    !runIsClinical &&
+    !item.clinical &&
+    !itemHasClinicalExtension(item);
+
+  const redactedTokens = collectRedactedFileTokens(run.items, canExposeFilePaths);
+
+  const safeRunId = sanitizeAuditText(redactForbiddenTokens(run.runId ?? '', redactedTokens), 120) || 'run';
+  const safeStudioSlug =
+    sanitizeAuditText(run.studioSlug ?? '', 64)
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '') || 'unknown';
+  const safeTitle =
+    sanitizeAuditText(redactForbiddenTokens(run.title ?? '', redactedTokens), 200) || safeRunId;
+
+  const createdAtIso = normalizeIsoTimestamp(run.createdAtIso) ?? '1970-01-01T00:00:00.000Z';
+  let maxMs = Date.parse(createdAtIso);
+  for (const rev of run.reviews) {
+    const norm = normalizeIsoTimestamp(rev.recordedAtIso);
+    if (norm) maxMs = Math.max(maxMs, Date.parse(norm));
+  }
+  for (const ev of run.ledgerEvents) {
+    const norm = normalizeIsoTimestamp(ev.timestampIso);
+    if (norm) maxMs = Math.max(maxMs, Date.parse(norm));
+  }
+  const lastRecordedAtIso = new Date(maxMs).toISOString();
+
+  const orderedSamples = blindedSamples(run);
+  const samples: ContactSheetAuditSampleV1[] = orderedSamples.map(({ item, label }) => {
+    const allowPaths = canExposeFilePaths(item);
+    const matchingReviews = run.reviews.filter((r) => r.artifactId === item.artifactId);
+    const latestReview = matchingReviews.length > 0 ? matchingReviews[matchingReviews.length - 1]! : null;
+    const designSample =
+      !blinded && run.design ? (run.design.samples.find((s) => s.sampleId === item.sampleId) ?? null) : null;
+    const rawSha =
+      typeof item.sha256 === 'string' && /^[0-9a-fA-F]{64}$/.test(item.sha256.trim())
+        ? item.sha256.trim().toLowerCase()
+        : null;
+    const spotChecked = Boolean(
+      run.spotCheckIds?.includes(item.sampleId) && run.confirmedSpotCheckIds.includes(item.sampleId),
+    );
+    const rawReason = item.decisionReason
+      ? allowPaths
+        ? item.decisionReason
+        : redactForbiddenTokens(item.decisionReason, redactedTokens)
+      : '';
+    const decisionReason = rawReason ? sanitizeAuditText(rawReason, 500) || null : null;
+    const visibleCond = visibleCondition(run, item.sampleId);
+    const allowUnitId = !blinded && effectivePrivacyTier !== 'strict_offline' && !runIsClinical && !item.clinical;
+
+    const flags: ContactSheetAuditFlagV1[] = [...item.flags]
+      .sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0))
+      .map((f) => ({
+        category: f.category === 'technical' ? 'technical' : 'biological_outlier',
+        code: sanitizeAuditText(f.code, 80) || 'unknown_flag',
+        label: sanitizeAuditText(qcCodeLabel(f.code), 120) || 'unknown flag',
+      }));
+
+    const calStatus = item.calibration?.status;
+    const calibrationStatus: ContactSheetAuditSampleV1['calibrationStatus'] =
+      calStatus === 'measured' || calStatus === 'bound' || calStatus === 'refused' ? calStatus : 'not_needed';
+
+    return {
+      artifactId: blinded ? null : sanitizeAuditText(item.artifactId, 128) || null,
+      artifactSha256: blinded ? null : rawSha,
+      blindedAtReview: latestReview
+        ? Boolean(latestReview.blindedAtReview)
+        : run.qcComplete && item.decision === 'approved'
+          ? true
+          : null,
+      calibrationStatus,
+      condition: blinded || !visibleCond ? null : sanitizeAuditText(visibleCond, 160) || null,
+      decision: item.decision,
+      decisionReason,
+      fileName: allowPaths ? sanitizeAuditText(item.fileName, 255) || null : null,
+      flags,
+      label: sanitizeAuditText(label, 32),
+      manualOverride: Boolean(item.manualOverride),
+      path: allowPaths ? sanitizeAuditText(item.path, 512) || null : null,
+      recomputePending: Boolean(item.recomputePending),
+      reviewCount: matchingReviews.length,
+      reviewId: latestReview ? sanitizeAuditText(latestReview.reviewId, 64) || null : null,
+      reviewedAtIso: latestReview ? normalizeIsoTimestamp(latestReview.recordedAtIso) : null,
+      sampleId: blinded ? null : sanitizeAuditText(item.sampleId, 64) || null,
+      spotChecked,
+      unitId: allowUnitId && designSample?.unitId ? sanitizeAuditText(designSample.unitId, 120) || null : null,
+    };
+  });
+
+  const approvedCount = run.items.filter((i) => i.decision === 'approved').length;
+  const flaggedCount = run.items.filter((i) => i.decision === 'needs_revision').length;
+  const excludedCount = run.items.filter((i) => i.decision === 'rejected').length;
+  const pendingCount = run.items.filter((i) => i.decision === 'pending').length;
+  const progress = qcProgress(run);
+  const units = countUnits(run);
+  const spotCheckSet = new Set(run.spotCheckIds ?? []);
+  const spotChecksConfirmed = run.confirmedSpotCheckIds.filter((id) => spotCheckSet.has(id)).length;
+
+  const summary: ContactSheetAuditSummaryV1 = {
+    approvedCount,
+    biologicalOutlierSamples: run.items.filter((i) => i.flags.some((f) => f.category === 'biological_outlier')).length,
+    confirmedBiologicalUnits: units?.total ?? null,
+    decidedCount: progress.decided,
+    excludedCount,
+    flaggedCount,
+    openTriageCount: progress.openTriage,
+    pendingCount,
+    spotChecksConfirmed,
+    spotChecksRequired: run.spotCheckIds ? run.spotCheckIds.length : Math.min(5, run.items.length),
+    technicalFlaggedSamples: run.items.filter((i) => i.flags.some((f) => f.category === 'technical')).length,
+    totalSamples: run.items.length,
+  };
+
+  const redactedFilePaths =
+    run.items.length === 0
+      ? blinded || effectivePrivacyTier !== 'open_local_default'
+      : run.items.some((item) => !canExposeFilePaths(item));
+
+  const studyState: StudyState =
+    run.studyState === 'LOCKED' || run.studyState === 'UNBLINDED' ? run.studyState : 'EXPLORATORY';
+
+  const unsigned: Omit<ContactSheetAuditV1, 'integritySha256'> = {
+    blinded,
+    clinicalStrictOffline: runIsClinical,
+    createdAtIso,
+    lastRecordedAtIso,
+    privacyTier: effectivePrivacyTier,
+    qcComplete: Boolean(run.qcComplete),
+    redactedFilePaths,
+    referenceChecked: Boolean(run.referenceChecked),
+    runId: safeRunId,
+    samples,
+    schema: 'osi.contact-sheet-audit/1',
+    studioSlug: safeStudioSlug,
+    studyState,
+    summary,
+    title: safeTitle,
+  };
+
+  return {
+    ...unsigned,
+    integritySha256: sha256Hex(canonicalJson(unsigned)),
+  };
+}
+
+/** Canonical RFC 8785 JSON serialization of `osi.contact-sheet-audit/1`. */
+export function buildContactSheetAuditJson(run: HubRun): string {
+  return canonicalJson(buildContactSheetAudit(run));
+}
+
+function hasOwnProtoKey(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  if (Array.isArray(value)) return value.some(hasOwnProtoKey);
+  if (Object.prototype.hasOwnProperty.call(value, '__proto__')) return true;
+  return Object.values(value).some(hasOwnProtoKey);
+}
+
+/** Safe flat download filename for a QC audit JSON export (never embeds sample filenames). */
+export function buildContactSheetAuditFileName(run: HubRun): string {
+  const blinded = isBlinded(run);
+  const runIsClinical =
+    Boolean(run.clinicalStrictOffline) || run.items.some((i) => Boolean(i.clinical) || itemHasClinicalExtension(i));
+  const canExpose = (item: RunSampleItem): boolean =>
+    !blinded &&
+    run.privacyTier === 'open_local_default' &&
+    !runIsClinical &&
+    !item.clinical &&
+    !itemHasClinicalExtension(item);
+  const tokens = collectRedactedFileTokens(run.items, canExpose);
+  const scrubbed = redactForbiddenTokens(typeof run.runId === 'string' ? run.runId : '', tokens).replace(
+    /\[redacted\]/gi,
+    '',
+  );
+  const slug = scrubbed
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return `${slug || 'contact-sheet'}.qc-audit.json`;
+}
+
+/** Verifies schema tag and SHA-256 integrity digest of an `osi.contact-sheet-audit/1` payload or JSON string. */
+export function verifyContactSheetAudit(auditOrJson: ContactSheetAuditV1 | string): boolean {
+  let doc: unknown = auditOrJson;
+  if (typeof auditOrJson === 'string') {
+    try {
+      doc = JSON.parse(auditOrJson);
+    } catch {
+      return false;
+    }
+  }
+  if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return false;
+  if (hasOwnProtoKey(doc)) return false;
+  const record = doc as Record<string, unknown>;
+  if (record.schema !== 'osi.contact-sheet-audit/1') return false;
+  if (!Array.isArray(record.samples) || typeof record.summary !== 'object' || record.summary === null) return false;
+  if (record.studyState !== 'EXPLORATORY' && record.studyState !== 'LOCKED' && record.studyState !== 'UNBLINDED') {
+    return false;
+  }
+  const digest = record.integritySha256;
+  if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) return false;
+  const { integritySha256: _omitted, ...unsigned } = record;
+  return sha256Hex(canonicalJson(unsigned)) === digest;
 }
 
 // ---- Example runs (preview and demo mode only) ------------------------------------------------------
