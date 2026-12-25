@@ -177,23 +177,26 @@ async function getChunkManifestIfNeeded() {
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) =>
-        Promise.all(
-          CORE_PRECACHE.map(async (path) => {
-            try {
-              const res = await fetch(path, { cache: 'reload', redirect: 'follow' });
-              if (!res.ok) return;
-              const clean = await cleanResponse(res);
-              await cache.put(path, clean);
-            } catch {
-              // Ignore individual precache failures; runtime caching will fill them.
-            }
-          }),
-        ),
-      )
-      .then(() => self.skipWaiting()),
+    (async () => {
+      if (await isStrictOffline()) {
+        await self.skipWaiting();
+        return;
+      }
+      const cache = await caches.open(CACHE_NAME);
+      await Promise.all(
+        CORE_PRECACHE.map(async (path) => {
+          try {
+            const res = await fetch(path, { cache: 'reload', redirect: 'follow' });
+            if (!res.ok) return;
+            const clean = await cleanResponse(res);
+            await cache.put(path, clean);
+          } catch {
+            // Ignore individual precache failures; runtime caching will fill them.
+          }
+        }),
+      );
+      await self.skipWaiting();
+    })(),
   );
 });
 
@@ -259,22 +262,58 @@ async function respondFromChunks(request, entry) {
   return response;
 }
 
+/**
+ * Only versioned immutable bundle assets (`/<slug>/<version>/...`) and versioned TUF snapshots
+ * (`/tuf/<N>.(root|targets|snapshot).json`) are safe for cache-first serving.
+ * Mutable R2 metadata (`/registry.json`, `/registry.json.sig`, `/tuf/timestamp.json`,
+ * `/tuf/snapshot.json`, `/tuf/targets.json`, `/tuf/root.json`) MUST use network-first so
+ * revocations and metadata updates propagate immediately instead of freezing in cache.
+ */
+function isImmutableR2Path(pathname) {
+  if (/^\/tuf\/\d+\.(?:root|targets|snapshot)\.json$/i.test(pathname)) return true;
+  if (pathname.startsWith('/tuf/')) return false;
+  return /^\/[a-z0-9][a-z0-9-]*\/[0-9A-Za-z._+-]+\/.+/.test(pathname);
+}
+
 async function handleR2BundleFetch(request) {
+  const url = new URL(request.url);
   const cache = await caches.open(R2_BUNDLE_CACHE_NAME);
-  const cached = await cache.match(request);
-  if (cached) return cleanResponse(cached);
-  if (await isStrictOffline()) {
-    return strictOfflineBlockedResponse();
+  const immutable = isImmutableR2Path(url.pathname);
+  const offline = await isStrictOffline();
+
+  if (immutable) {
+    const cached = await cache.match(request);
+    if (cached) return cleanResponse(cached);
+    if (offline) return strictOfflineBlockedResponse();
+
+    try {
+      const fresh = await fetch(request, { redirect: 'follow', mode: 'cors' });
+      const clean = await cleanResponse(fresh);
+      if (clean.status === 200 && clean.type !== 'opaque') {
+        cache.put(request, clean.clone()).catch(() => {});
+      }
+      return clean;
+    } catch {
+      return Response.error();
+    }
+  }
+
+  // Mutable R2 metadata (registry.json, registry.json.sig, unversioned tuf/*.json): network-first
+  if (offline) {
+    const cached = await cache.match(request);
+    return cached ? cleanResponse(cached) : strictOfflineBlockedResponse();
   }
 
   try {
-    const fresh = await fetch(request, { redirect: 'follow', mode: 'cors' });
+    const fresh = await fetch(request, { cache: 'no-cache', redirect: 'follow', mode: 'cors' });
     const clean = await cleanResponse(fresh);
     if (clean.status === 200 && clean.type !== 'opaque') {
       cache.put(request, clean.clone()).catch(() => {});
     }
     return clean;
   } catch {
+    const cached = await cache.match(request);
+    if (cached) return cleanResponse(cached);
     return Response.error();
   }
 }

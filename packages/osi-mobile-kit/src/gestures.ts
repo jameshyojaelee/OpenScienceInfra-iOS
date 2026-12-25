@@ -64,6 +64,12 @@ export function attachCanvasGestures(
       return;
     }
 
+    try {
+      element.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Synthetic or detached PointerEvents may not support pointer capture
+    }
+
     points.set(e.pointerId, { x: e.clientX, y: e.clientY, pointerType: e.pointerType });
 
     if (points.size === 1 && e.pointerType !== 'mouse') {
@@ -125,22 +131,48 @@ export function attachCanvasGestures(
   };
 
   const onPointerEnd = (e: PointerEvent) => {
+    if (!points.has(e.pointerId) && e.pointerType !== 'pen') return;
     points.delete(e.pointerId);
+    try {
+      if (element.hasPointerCapture?.(e.pointerId)) {
+        element.releasePointerCapture?.(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors on synthetic events
+    }
     if (e.pointerType === 'pen') {
       penActive = Array.from(points.values()).some((p) => p.pointerType === 'pen');
     }
-    if (points.size < 2) {
+    if (points.size === 2) {
+      // Re-anchor pinch baseline when dropping from 3+ fingers to 2 so there is zero zoom/pan jump.
+      const { dist, cx, cy } = twoPointMetrics();
+      lastPinchDist = Math.max(dist, 1);
+      lastCenter = { x: cx, y: cy };
+    } else if (points.size < 2) {
       lastPinchDist = 0;
     }
     if (points.size === 0) {
+      penActive = false;
       clearLongPress();
     }
+  };
+
+  const onWindowBlur = () => {
+    points.clear();
+    penActive = false;
+    lastPinchDist = 0;
+    clearLongPress();
   };
 
   element.addEventListener('pointerdown', onPointerDown, { passive: true });
   element.addEventListener('pointermove', onPointerMove, { passive: true });
   element.addEventListener('pointerup', onPointerEnd, { passive: true });
   element.addEventListener('pointercancel', onPointerEnd, { passive: true });
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerup', onPointerEnd, { passive: true });
+    window.addEventListener('pointercancel', onPointerEnd, { passive: true });
+    window.addEventListener('blur', onWindowBlur);
+  }
 
   return () => {
     clearLongPress();
@@ -148,5 +180,10 @@ export function attachCanvasGestures(
     element.removeEventListener('pointermove', onPointerMove);
     element.removeEventListener('pointerup', onPointerEnd);
     element.removeEventListener('pointercancel', onPointerEnd);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('blur', onWindowBlur);
+    }
   };
 }

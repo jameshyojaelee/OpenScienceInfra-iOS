@@ -211,10 +211,15 @@ export function assertSafeBundleEntryName(name, relPath) {
   if (
     lower.includes('private') ||
     lower.includes('keyset') ||
+    lower === 'id_rsa' ||
+    lower === 'id_ed25519' ||
+    lower === 'credentials.json' ||
     lower.endsWith('.pem') ||
     lower.endsWith('.key') ||
+    lower.endsWith('.p8') ||
     lower.endsWith('.p12') ||
-    lower.endsWith('.pfx')
+    lower.endsWith('.pfx') ||
+    lower.endsWith('.jks')
   ) {
     throw new Error(
       `Refusing to sync private key or secret file in studio bundle: ${relPath}`,

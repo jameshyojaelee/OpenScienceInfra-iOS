@@ -545,3 +545,348 @@ test('Loop 11 P0-4, P1-3, P1-4 & P1-5: macOS/iOS plist scheme/file-association p
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, privacy-tier lock, frozen __TAURI__, SW R2 network-first & offline install, and repo hygiene', async () => {
+  const vm = await import('node:vm');
+  const zlib = await import('node:zlib');
+  const { JSDOM } = await import('jsdom');
+  const DomParserCtor = new JSDOM().window.DOMParser;
+
+  // 1. Repo hygiene checks (P1-9 privacy leak removed, HSTS + Permissions-Policy, ios-ci permissions, SECURITY.md)
+  const e2eSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/e2e/phase2-e2e.mjs'), 'utf8');
+  assert.doesNotMatch(e2eSrc, /\/scratch\//i);
+  const headers = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/_headers'), 'utf8');
+  assert.ok(headers.includes('Strict-Transport-Security:'));
+  assert.ok(headers.includes('Permissions-Policy:'));
+  const iosCi = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/ios-ci.yml'), 'utf8');
+  assert.match(iosCi, /^permissions:\s*\n\s+contents:\s*read/m);
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'SECURITY.md')));
+
+  // Helper to construct real IEEE CRC-32 PNG chunks
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const pngChunk = (type, data, badCrc = false) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, 'ascii');
+    data.copy(out, 8);
+    const sum = crc32(out.subarray(4, 8 + data.length));
+    out.writeUInt32BE(badCrc ? (sum ^ 0xdeadbeef) >>> 0 : sum, 8 + data.length);
+    return out;
+  };
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr1x1 = Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+  const validIdatData = zlib.deflateSync(Buffer.from([0, 255, 0, 0]));
+  const phiPng = Buffer.concat([
+    pngSig,
+    pngChunk('IHDR', ihdr1x1),
+    pngChunk('tEXt', Buffer.from('Patient\0JaneDoe_MRN8821')),
+    pngChunk('IDAT', validIdatData),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const badCrcPng = Buffer.concat([
+    pngSig,
+    pngChunk('IHDR', ihdr1x1),
+    pngChunk('IDAT', validIdatData, true),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const dupIhdrPng = Buffer.concat([
+    pngSig,
+    pngChunk('IHDR', ihdr1x1),
+    pngChunk('IHDR', ihdr1x1),
+    pngChunk('IDAT', validIdatData),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  const bogusIdatPng = Buffer.concat([
+    pngSig,
+    pngChunk('IHDR', ihdr1x1),
+    pngChunk('IDAT', Buffer.from('NOTZLIB12345')),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+
+  // Boot osi-pwa-shim.js for pstash + figsmith
+  const shimSource = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/osi-pwa-shim.js'), 'utf8');
+  const sharedStores = { vault: new Map(), handoffs: new Map() };
+  const sharedLs = new Map();
+  const boot = (pathname) => {
+    const indexedDB = {
+      open: () => {
+        const req = {};
+        const db = {
+          objectStoreNames: { contains: (n) => Boolean(sharedStores[n]) },
+          createObjectStore: (n) => { sharedStores[n] = new Map(); },
+          transaction: (n) => ({
+            objectStore: () => ({
+              getAll: () => {
+                const r = {};
+                queueMicrotask(() => { r.result = Array.from(sharedStores[n].values()); r.onsuccess?.(); });
+                return r;
+              },
+              get: (k) => {
+                const r = {};
+                queueMicrotask(() => { r.result = sharedStores[n].get(k) ?? null; r.onsuccess?.(); });
+                return r;
+              },
+              put: (val) => {
+                const r = {};
+                sharedStores[n].set(String(val.path ?? val.handoffId), val);
+                queueMicrotask(() => r.onsuccess?.());
+                return r;
+              },
+              delete: (k) => {
+                const r = {};
+                sharedStores[n].delete(k);
+                queueMicrotask(() => r.onsuccess?.());
+                return r;
+              },
+            }),
+          }),
+        };
+        queueMicrotask(() => { req.result = db; req.onupgradeneeded?.(); req.onsuccess?.(); });
+        return req;
+      },
+    };
+    const win = {
+      location: { href: `https://app.openscienceinfra.com${pathname}`, origin: 'https://app.openscienceinfra.com', host: 'app.openscienceinfra.com', pathname, search: '' },
+      history: { replaceState: () => {}, pushState: () => {} },
+      navigator: { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X)', maxTouchPoints: 5 },
+      localStorage: { getItem: (k) => sharedLs.get(k) ?? null, setItem: (k, v) => sharedLs.set(k, String(v)) },
+      document: { readyState: 'complete', documentElement: { style: {}, dataset: {}, classList: { add: () => {} } }, querySelector: () => null, addEventListener: () => {} },
+      addEventListener: () => {},
+      dispatchEvent: () => true,
+      requestAnimationFrame: (cb) => cb(),
+      setTimeout,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      TextDecoder,
+      CustomEvent: class { constructor(_n, init) { this.detail = init?.detail; } },
+      atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+      btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+      DOMParser: DomParserCtor,
+      indexedDB,
+      crypto: {},
+    };
+    win.window = win;
+    vm.runInNewContext(shimSource, win);
+    return win;
+  };
+
+  const pstash = boot('/studios/pstash/index.html');
+  const figsmith = boot('/studios/figsmith/index.html');
+  const pInvoke = pstash.__TAURI__.core.invoke;
+  const fInvoke = figsmith.__TAURI__.core.invoke;
+
+  // 2. P1-8: window.__TAURI__ is frozen & non-writable; set_privacy_tier blocks self-downgrade
+  assert.equal(Object.isFrozen(pstash.__TAURI__), true);
+  assert.equal(Object.isFrozen(pstash.__TAURI__.core), true);
+  assert.equal(Object.getOwnPropertyDescriptor(pstash, '__TAURI__').writable, false);
+  await assert.rejects(() => pInvoke('plugin:pstash|set_privacy_tier', { tier: 'open_local_default' }), /Permission denied/);
+  assert.equal(await pInvoke('plugin:pstash|set_privacy_tier', { tier: 'strict_offline' }), 'strict_offline');
+  await assert.rejects(() => pInvoke('plugin:pstash|set_privacy_tier', { tier: 'summary_only' }), /Permission denied/);
+
+  // 3. P0-2: osi.panel.png/1 strips tEXt PHI chunks, computes cleanSha256 != rawSha256, and rejects corrupt PNGs
+  const pngCreated = await pInvoke('plugin:osi-platform|create_handoff', {
+    input: {
+      fromStudio: 'pstash',
+      toStudio: 'figsmith',
+      payloadContract: 'osi.panel.png/1',
+      mimeType: 'image/png',
+      label: 'Clean Blot Panel',
+      fileName: 'blot.png',
+      bytesBase64: phiPng.toString('base64'),
+    },
+  });
+  assert.match(pngCreated.cleanSha256, /^[0-9a-f]{64}$/);
+  assert.notEqual(pngCreated.cleanSha256, pngCreated.rawSha256);
+  const pngConsumed = await fInvoke('plugin:osi-platform|consume_handoff', { handoffId: pngCreated.handoffId });
+  const deliveredPng = Buffer.from(pngConsumed.bytesBase64, 'base64');
+  assert.equal(deliveredPng.includes(Buffer.from('JaneDoe_MRN8821')), false);
+  assert.equal(deliveredPng.includes(Buffer.from('tEXt')), false);
+
+  for (const [label, badPng] of [['bad CRC', badCrcPng], ['dup IHDR', dupIhdrPng], ['bogus IDAT', bogusIdatPng]]) {
+    await assert.rejects(
+      () =>
+        pInvoke('plugin:osi-platform|create_handoff', {
+          input: {
+            fromStudio: 'pstash',
+            toStudio: 'figsmith',
+            payloadContract: 'osi.panel.png/1',
+            mimeType: 'image/png',
+            label: 'Bad PNG',
+            fileName: 'bad.png',
+            bytesBase64: badPng.toString('base64'),
+          },
+        }),
+      /PNG|CRC|IHDR|IDAT/i,
+      `expected rejection for ${label}`,
+    );
+  }
+
+  // 4. P0-2: JPEG APP0 JFIF thumbnail PHI is stripped inside inline <image> SVG, and reserved marker 0xF0 is refused
+  const jfifWithThumb = Buffer.concat([
+    Buffer.from([0xff, 0xd8]), // SOI
+    Buffer.from([0xff, 0xe0, 0x00, 0x1c]), // APP0 len=28 (2 + 14 header + 12 bytes thumbnail PHI)
+    Buffer.from('JFIF\0', 'ascii'),
+    Buffer.from([0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x02, 0x02]), // Xthumb=2, Ythumb=2
+    Buffer.from('PHI_PATIENT_', 'ascii'), // 12-byte thumbnail payload
+    Buffer.from([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00]), // SOF0
+    Buffer.from([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]), // SOS
+    Buffer.from([0x00, 0xff, 0x00, 0xff, 0xd9]), // stuffed byte + EOI
+  ]);
+  const svgWithJfif = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><image width="10" height="10" href="data:image/jpeg;base64,${jfifWithThumb.toString('base64')}"/></svg>`;
+  const jfifHandoff = await pInvoke('plugin:osi-platform|create_handoff', {
+    input: {
+      fromStudio: 'pstash',
+      toStudio: 'figsmith',
+      payloadContract: 'osi.panel.svg-raster/1',
+      mimeType: 'image/svg+xml',
+      label: 'JPEG Panel',
+      fileName: 'panel.svg',
+      bytesBase64: Buffer.from(svgWithJfif).toString('base64'),
+    },
+  });
+  const jfifConsumed = await fInvoke('plugin:osi-platform|consume_handoff', { handoffId: jfifHandoff.handoffId });
+  const cleanedSvgText = Buffer.from(jfifConsumed.bytesBase64, 'base64').toString('utf8');
+  const b64Match = /data:image\/jpeg;base64,([A-Za-z0-9+/=]+)/.exec(cleanedSvgText);
+  assert.ok(b64Match);
+  const cleanedJpeg = Buffer.from(b64Match[1], 'base64');
+  assert.equal(cleanedJpeg.includes(Buffer.from('PHI_PATIENT_')), false, 'APP0 JFIF thumbnail PHI must be stripped');
+
+  // 5. P1-8: reject host paths in metadata/sourceUri and reject unsupported SVG visual attribute `style`
+  await assert.rejects(
+    () =>
+      pInvoke('plugin:osi-platform|create_handoff', {
+        input: {
+          fromStudio: 'pstash',
+          toStudio: 'figsmith',
+          mimeType: 'text/csv',
+          label: 'Table',
+          fileName: 'data.csv',
+          bytesBase64: Buffer.from('a,b\n1,2\n').toString('base64'),
+          metadata: { note: 'src=/Users/clinician/Patient_MRN.svs' },
+        },
+      }),
+    /host file paths/i,
+  );
+  await assert.rejects(
+    () =>
+      pInvoke('plugin:osi-platform|create_handoff', {
+        input: {
+          fromStudio: 'pstash',
+          toStudio: 'figsmith',
+          mimeType: 'image/svg+xml',
+          label: 'Styled SVG',
+          fileName: 'styled.svg',
+          bytesBase64: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:red" width="5" height="5"/></svg>').toString('base64'),
+        },
+      }),
+    /unsupported visual attribute: style/i,
+  );
+
+  // 6. P0-3: sw.js uses network-first for mutable R2 TUF/registry metadata & skips precache fetch when strict_offline=true
+  const swSource = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/sw.js'), 'utf8');
+  const swCaches = new Map();
+  const makeCache = (name) => {
+    if (!swCaches.has(name)) swCaches.set(name, new Map());
+    const store = swCaches.get(name);
+    return {
+      match: async (req) => {
+        const key = typeof req === 'string' ? req : req.url;
+        const found = store.get(key);
+        return found ? found.clone() : undefined;
+      },
+      put: async (req, res) => {
+        const key = typeof req === 'string' ? req : req.url;
+        store.set(key, res.clone());
+      },
+    };
+  };
+  let fetchCalls = [];
+  let r2Version = 1;
+  const listeners = {};
+  const swCtx = {
+    location: { origin: 'https://app.openscienceinfra.com' },
+    caches: {
+      open: async (name) => makeCache(name),
+      keys: async () => Array.from(swCaches.keys()),
+      delete: async (k) => swCaches.delete(k),
+    },
+    skipWaiting: async () => {},
+    clients: { claim: async () => {} },
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    fetch: async (req) => {
+      const url = typeof req === 'string' ? req : req.url;
+      fetchCalls.push(url);
+      if (url === 'https://bundles.openscienceinfra.com/tuf/timestamp.json') {
+        return new Response(JSON.stringify({ version: r2Version }), { status: 200 });
+      }
+      return new Response('asset-body-v' + r2Version, { status: 200 });
+    },
+    URL,
+    Headers,
+    Response,
+    Request,
+  };
+  swCtx.self = swCtx;
+  vm.runInNewContext(swSource, swCtx);
+
+  // Enable Strict Offline Mode via authenticated Hub message, then fire install -> ZERO network fetches!
+  let waitP = null;
+  listeners.message({
+    source: { url: 'https://app.openscienceinfra.com/' },
+    data: { type: 'OSI_SET_STRICT_OFFLINE', enabled: true },
+    waitUntil: (p) => { waitP = p; },
+  });
+  await waitP;
+  fetchCalls = [];
+  listeners.install({ waitUntil: (p) => { waitP = p; } });
+  await waitP;
+  assert.equal(fetchCalls.length, 0, 'sw.js install must not fetch CORE_PRECACHE under Strict Offline Mode');
+
+  // Turn offline OFF -> mutable /tuf/timestamp.json must be network-first (sees v1 then v2, never frozen!)
+  listeners.message({
+    source: { url: 'https://app.openscienceinfra.com/' },
+    data: { type: 'OSI_SET_STRICT_OFFLINE', enabled: false },
+    waitUntil: (p) => { waitP = p; },
+  });
+  await waitP;
+
+  let respP = null;
+  listeners.fetch({
+    request: new Request('https://bundles.openscienceinfra.com/tuf/timestamp.json'),
+    respondWith: (p) => { respP = p; },
+  });
+  assert.equal((await (await respP).json()).version, 1);
+
+  r2Version = 2;
+  listeners.fetch({
+    request: new Request('https://bundles.openscienceinfra.com/tuf/timestamp.json'),
+    respondWith: (p) => { respP = p; },
+  });
+  assert.equal((await (await respP).json()).version, 2, 'mutable R2 TUF metadata must not freeze at cached v1');
+
+  // Immutable versioned bundle asset stays cache-first (does not hit network a second time)
+  fetchCalls = [];
+  listeners.fetch({
+    request: new Request('https://bundles.openscienceinfra.com/sigcurve/0.3.2/assets/app.js'),
+    respondWith: (p) => { respP = p; },
+  });
+  await respP;
+  assert.equal(fetchCalls.length, 1);
+  listeners.fetch({
+    request: new Request('https://bundles.openscienceinfra.com/sigcurve/0.3.2/assets/app.js'),
+    respondWith: (p) => { respP = p; },
+  });
+  await respP;
+  assert.equal(fetchCalls.length, 1, 'immutable versioned bundle asset should be served cache-first');
+});

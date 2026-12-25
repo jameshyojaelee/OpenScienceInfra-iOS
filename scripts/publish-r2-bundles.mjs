@@ -44,10 +44,25 @@ const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
 // RFC 8785 Canonical JSON & Ed25519 Primitives (parity with osi-core & publish-registry.mjs)
 // -------------------------------------------------------------------------------------------------
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function assertValidIJsonString(str) {
+  if (LONE_SURROGATE_RE.test(str)) {
+    throw new Error('Lone UTF-16 surrogate cannot be serialized to RFC 8785 I-JSON');
+  }
+}
+
 export function canonicalJson(value) {
   if (value === null) return 'null';
+  if (typeof value === 'object' && typeof value.toJSON === 'function') {
+    return canonicalJson(value.toJSON());
+  }
   const kind = typeof value;
-  if (kind === 'boolean' || kind === 'string') return JSON.stringify(value);
+  if (kind === 'boolean') return JSON.stringify(value);
+  if (kind === 'string') {
+    assertValidIJsonString(value);
+    return JSON.stringify(value);
+  }
   if (kind === 'number') {
     if (!Number.isFinite(value)) {
       throw new Error('Non-finite number cannot be serialized to RFC 8785 canonical JSON');
@@ -61,7 +76,12 @@ export function canonicalJson(value) {
     const entries = Object.entries(value)
       .filter(([, v]) => v !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+    return `{${entries
+      .map(([k, v]) => {
+        assertValidIJsonString(k);
+        return `${JSON.stringify(k)}:${canonicalJson(v)}`;
+      })
+      .join(',')}}`;
   }
   throw new Error(`Unsupported value type for canonical JSON: ${kind}`);
 }
@@ -486,7 +506,65 @@ export function verifyR2Parity({ repoRoot = REPO_ROOT, checkLocalBundles = true 
       : null;
 
   const SHA256_RE = /^[0-9a-f]{64}$/i;
-  const webApps = (publicRegistry.apps ?? []).filter((a) => a.runtime === 'web-wasm');
+  const ALLOWED_ARTIFACT_ORIGINS = new Set([
+    R2_BUNDLES_ORIGIN,
+    'https://jameshyojaelee.github.io',
+  ]);
+  const allApps = Array.isArray(publicRegistry.apps) ? publicRegistry.apps : [];
+  const allSeenIds = new Set();
+  const mismatches = [];
+
+  // Validate EVERY app in publicRegistry.apps (including native-sidecar / uv-python / cli) BEFORE 2-of-3 signing
+  for (const app of allApps) {
+    if (!app || typeof app !== 'object') {
+      throw new Error('Registry contains non-object app entry');
+    }
+    validateStudioSlugStrict(app.id);
+    validateStudioVersion(app.version);
+    if (allSeenIds.has(app.id)) {
+      throw new Error(`Duplicate app id in registry.json: ${app.id}`);
+    }
+    allSeenIds.add(app.id);
+    if (!SHA256_RE.test(String(app.manifestSha256 ?? ''))) {
+      mismatches.push(`${app.id}: invalid manifestSha256`);
+    }
+    if (app.toolManifestSha256 !== undefined && !SHA256_RE.test(String(app.toolManifestSha256))) {
+      mismatches.push(`${app.id}: invalid toolManifestSha256`);
+    }
+    const platformEntries = app.platforms && typeof app.platforms === 'object' ? Object.entries(app.platforms) : [];
+    if (platformEntries.length === 0) {
+      mismatches.push(`${app.id}: platforms must not be empty`);
+    }
+    for (const [platKey, plat] of platformEntries) {
+      if (!plat || typeof plat !== 'object') {
+        mismatches.push(`${app.id}.platforms.${platKey}: malformed platform artifact`);
+        continue;
+      }
+      let parsedUrl = null;
+      try {
+        parsedUrl = new URL(String(plat.url ?? ''));
+      } catch {
+        parsedUrl = null;
+      }
+      if (
+        !parsedUrl ||
+        parsedUrl.protocol !== 'https:' ||
+        parsedUrl.username ||
+        parsedUrl.password ||
+        !ALLOWED_ARTIFACT_ORIGINS.has(parsedUrl.origin)
+      ) {
+        mismatches.push(`${app.id}.platforms.${platKey}: untrusted or non-HTTPS url ${JSON.stringify(plat.url)}`);
+      }
+      if (!SHA256_RE.test(String(plat.sha256 ?? ''))) {
+        mismatches.push(`${app.id}.platforms.${platKey}: invalid 64-hex sha256`);
+      }
+      if (plat.entrySha256 !== undefined && !SHA256_RE.test(String(plat.entrySha256))) {
+        mismatches.push(`${app.id}.platforms.${platKey}: invalid 64-hex entrySha256`);
+      }
+    }
+  }
+
+  const webApps = allApps.filter((a) => a.runtime === 'web-wasm');
   const registrySlugs = webApps.map((a) => a.id).sort();
   const lockSlugs = (lock.studios ?? []).map((s) => s.slug).sort();
 
@@ -497,7 +575,6 @@ export function verifyR2Parity({ repoRoot = REPO_ROOT, checkLocalBundles = true 
   }
 
   const seenSlugs = new Set();
-  const mismatches = [];
   const studios = [];
   for (const app of webApps) {
     validateStudioSlugStrict(app.id);
@@ -639,10 +716,15 @@ function assertSafeBundleEntryName(name, relPath) {
   if (
     lower.includes('private') ||
     lower.includes('keyset') ||
+    lower === 'id_rsa' ||
+    lower === 'id_ed25519' ||
+    lower === 'credentials.json' ||
     lower.endsWith('.pem') ||
     lower.endsWith('.key') ||
+    lower.endsWith('.p8') ||
     lower.endsWith('.p12') ||
-    lower.endsWith('.pfx')
+    lower.endsWith('.pfx') ||
+    lower.endsWith('.jks')
   ) {
     throw new Error(
       `Refusing to stage private key or secret file in studio bundle: ${relPath}`,
@@ -1025,16 +1107,20 @@ export function buildR2BundlesPackage({
   verifyThreshold(registryTargetsBytes, signedRegistry.signing.signatures, publicKeysMap, activeKeyset.roles.targets);
   verifyThreshold(registryBytes, detachedSig.signatures, publicKeysMap, activeKeyset.roles.targets);
 
-  // 7. Write metadata files and append to upload manifest
+  // 7. Write metadata files and append to upload manifest in strict TUF consistent-snapshot order:
+  //    (a) immutable versioned snapshots first (`<N>.root.json`, `<N>.targets.json`, `<N>.snapshot.json`),
+  //    (b) detached signature BEFORE mutable `registry.json`,
+  //    (c) mutable TUF pointers (`root.json` -> `targets.json` -> `snapshot.json`),
+  //    (d) `tuf/timestamp.json` strictly LAST.
   const metaFiles = [
-    { key: 'registry.json', bytes: registryBytes, cacheControl: 'public, max-age=60, must-revalidate', immutable: false },
-    { key: 'registry.json.sig', bytes: detachedSigBytes, cacheControl: 'public, max-age=60, must-revalidate', immutable: false },
-    { key: 'tuf/root.json', bytes: rootBytes, cacheControl: 'public, max-age=300, must-revalidate', immutable: false },
     { key: `tuf/${rootVersion}.root.json`, bytes: rootBytes, cacheControl: 'public, max-age=31536000, immutable', immutable: true },
-    { key: 'tuf/targets.json', bytes: targetsBytes, cacheControl: 'public, max-age=300, must-revalidate', immutable: false },
     { key: `tuf/${version}.targets.json`, bytes: targetsBytes, cacheControl: 'public, max-age=31536000, immutable', immutable: true },
-    { key: 'tuf/snapshot.json', bytes: snapshotBytes, cacheControl: 'public, max-age=300, must-revalidate', immutable: false },
     { key: `tuf/${version}.snapshot.json`, bytes: snapshotBytes, cacheControl: 'public, max-age=31536000, immutable', immutable: true },
+    { key: 'registry.json.sig', bytes: detachedSigBytes, cacheControl: 'public, max-age=60, must-revalidate', immutable: false },
+    { key: 'registry.json', bytes: registryBytes, cacheControl: 'public, max-age=60, must-revalidate', immutable: false },
+    { key: 'tuf/root.json', bytes: rootBytes, cacheControl: 'public, max-age=300, must-revalidate', immutable: false },
+    { key: 'tuf/targets.json', bytes: targetsBytes, cacheControl: 'public, max-age=300, must-revalidate', immutable: false },
+    { key: 'tuf/snapshot.json', bytes: snapshotBytes, cacheControl: 'public, max-age=300, must-revalidate', immutable: false },
     { key: 'tuf/timestamp.json', bytes: timestampBytes, cacheControl: 'no-cache, max-age=0, must-revalidate', immutable: false },
   ];
 

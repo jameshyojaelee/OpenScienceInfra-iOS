@@ -8,6 +8,7 @@ import {
   invokeStudio,
   isOsiMobileHost,
   isOsiStoreError,
+  listenOsiEvent,
   osiPlatform,
   osiStore,
   resolveStudioBinaryUrl,
@@ -24,6 +25,7 @@ import {
   type StudioCapability,
   type WindowIsolationPolicy,
 } from './bridge';
+import { attachCanvasGestures } from './gestures';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -209,6 +211,90 @@ describe('@osi/mobile-kit bridge', () => {
     expect(() => resolveStudioBinaryUrl('sigcurve', 'assets\\fit.wasm')).toThrow(/forbidden/i);
     expect(() => resolveStudioBinaryUrl('sigcurve', 'assets/%2e%2e/fit.wasm')).toThrow(/forbidden/i);
     expect(() => resolveStudioBinaryUrl('sigcurve', '.hidden/fit.wasm')).toThrow(/hidden/i);
+
+    // Loop 12/13 P1-7: reject version traversal (`..`) and non-HTTPS base URLs
+    expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { version: '..' })).toThrow(/Invalid studio bundle version/);
+    expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { version: '1.0..2' })).toThrow(/Invalid studio bundle version/);
+    expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { r2BaseUrl: 'javascript:alert(1)' })).toThrow(/HTTPS/i);
+    expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { r2BaseUrl: 'http://evil.example' })).toThrow(/HTTPS/i);
+    expect(() =>
+      resolveStudioBinaryUrl('pstash', 'index.html', { r2BaseUrl: '', githubFallbackUrl: 'data:text/html,hi' }),
+    ).toThrow(/HTTPS/i);
+  });
+
+  it('Loop 12/13 P1-7 & P2-4: invokeStudio validates slug/cmd, listenOsiEvent cleans up leaked callback on error, and attachCanvasGestures handles pen lift + 3->2 pinch re-anchor', async () => {
+    const invoke = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('window', {
+      __OSI_HOST__: makeHost({ studioSlug: 'pstash' }),
+      __TAURI__: { core: { invoke } },
+    });
+    for (const badSlug of ['osi-platform', 'osi-store', 'hub', '../bad', 'pstash|evil', 'a:b']) {
+      await expect(invokeStudio(badSlug, 'open_file')).rejects.toThrow(/Invalid studio slug/);
+    }
+    await expect(invokeStudio('pstash', 'bad|cmd')).rejects.toThrow(/Invalid studio command/);
+    expect(invoke).not.toHaveBeenCalled();
+
+    // listenOsiEvent must unregister callback if plugin:event|listen rejects
+    const unregisterCallback = vi.fn();
+    vi.stubGlobal('window', {
+      __TAURI_INTERNALS__: {
+        transformCallback: vi.fn(() => 77),
+        unregisterCallback,
+        invoke: vi.fn(async () => {
+          throw new Error('listen denied');
+        }),
+      },
+    });
+    await expect(listenOsiEvent('osi:test', () => {})).rejects.toThrow(/listen denied/);
+    expect(unregisterCallback).toHaveBeenCalledWith(77);
+
+    // attachCanvasGestures: pen lifting outside element (on window) clears penActive; 3->2 lift re-anchors pinch
+    const listeners = new Map<string, Set<(e: Event) => void>>();
+    const winListeners = new Map<string, Set<(e: Event) => void>>();
+    const addL = (m: Map<string, Set<(e: Event) => void>>, t: string, fn: (e: Event) => void) => {
+      if (!m.has(t)) m.set(t, new Set());
+      m.get(t)!.add(fn);
+    };
+    const delL = (m: Map<string, Set<(e: Event) => void>>, t: string, fn: (e: Event) => void) => {
+      m.get(t)?.delete(fn);
+    };
+    const emit = (m: Map<string, Set<(e: Event) => void>>, t: string, ev: unknown) => {
+      for (const fn of m.get(t) ?? []) fn(ev as Event);
+    };
+    vi.stubGlobal('window', {
+      addEventListener: (t: string, fn: (e: Event) => void) => addL(winListeners, t, fn),
+      removeEventListener: (t: string, fn: (e: Event) => void) => delL(winListeners, t, fn),
+    });
+    const fakeEl = {
+      addEventListener: (t: string, fn: (e: Event) => void) => addL(listeners, t, fn),
+      removeEventListener: (t: string, fn: (e: Event) => void) => delL(listeners, t, fn),
+      setPointerCapture: vi.fn(),
+      hasPointerCapture: vi.fn(() => false),
+      releasePointerCapture: vi.fn(),
+    } as unknown as HTMLElement;
+
+    const pinchEvents: Array<{ scaleDelta: number; panDeltaX: number; panDeltaY: number }> = [];
+    const detach = attachCanvasGestures(fakeEl, {
+      onPinchZoom: (ev) => pinchEvents.push(ev),
+    });
+
+    // Pen down on element, then lifts outside (only window receives pointerup)
+    emit(listeners, 'pointerdown', { pointerId: 1, pointerType: 'pen', clientX: 10, clientY: 10 });
+    emit(winListeners, 'pointerup', { pointerId: 1, pointerType: 'pen', clientX: 500, clientY: 500 });
+
+    // Touch pinch must work again (penActive was cleared!) and 3->2 finger lift must NOT jump
+    emit(listeners, 'pointerdown', { pointerId: 10, pointerType: 'touch', clientX: 0, clientY: 0 });
+    emit(listeners, 'pointerdown', { pointerId: 11, pointerType: 'touch', clientX: 100, clientY: 0 });
+    emit(listeners, 'pointerdown', { pointerId: 12, pointerType: 'touch', clientX: 400, clientY: 400 });
+    // Lift finger 10 -> fingers 11 (100,0) and 12 (400,400) remain; baseline must re-anchor!
+    emit(listeners, 'pointerup', { pointerId: 10, pointerType: 'touch', clientX: 0, clientY: 0 });
+    // Tiny zero-movement pointermove on finger 11 -> must yield scaleDelta === 1, panDelta === 0 (no jump!)
+    emit(listeners, 'pointermove', { pointerId: 11, pointerType: 'touch', clientX: 100, clientY: 0 });
+    expect(pinchEvents).toHaveLength(1);
+    expect(pinchEvents[0]!.scaleDelta).toBeCloseTo(1, 6);
+    expect(pinchEvents[0]!.panDeltaX).toBeCloseTo(0, 6);
+    expect(pinchEvents[0]!.panDeltaY).toBeCloseTo(0, 6);
+    detach();
   });
 
   it('routes osiStore commands through plugin:osi-store|store_* matching tauri-plugin-osi-store', async () => {

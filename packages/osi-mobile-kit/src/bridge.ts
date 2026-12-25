@@ -416,13 +416,50 @@ const DEFAULT_R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
  * - Web PWA (no native host or `https` protocol): R2 CDN (`https://bundles.openscienceinfra.com/<slug>/<version>/<path>`)
  *   or `githubFallbackUrl` when R2 is disabled/unconfigured.
  */
+const STUDIO_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const STUDIO_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$/;
+const RESERVED_STUDIO_SLUGS: ReadonlySet<string> = new Set([
+  'osi-platform',
+  'osi-store',
+  'osi',
+  'core',
+  'event',
+  'hub',
+]);
+
+function validateHttpsBaseUrl(raw: string, label: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid ${label}: ${raw}`);
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !parsed.hostname) {
+    throw new Error(`${label} must be a credential-free HTTPS URL: ${raw}`);
+  }
+  return parsed.href.replace(/\/+$/, '');
+}
+
+function validateBundleVersion(version: string): string {
+  if (
+    typeof version !== 'string' ||
+    !STUDIO_VERSION_RE.test(version) ||
+    version.includes('..') ||
+    version.includes('/') ||
+    version.includes('\\')
+  ) {
+    throw new Error(`Invalid studio bundle version: ${String(version)}`);
+  }
+  return version;
+}
+
 export function resolveStudioBinaryUrl(
   slug: string,
   relativePath: string,
   options: ResolveStudioBinaryUrlOptions = {},
 ): string {
   const cleanSlug = slug.trim().toLowerCase();
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(cleanSlug)) {
+  if (!STUDIO_SLUG_RE.test(cleanSlug)) {
     throw new Error(`Invalid studio slug: ${slug}`);
   }
   const cleanPath = normalizeRelativeAssetPath(relativePath);
@@ -443,13 +480,17 @@ export function resolveStudioBinaryUrl(
   }
 
   if (options.r2BaseUrl === '' && options.githubFallbackUrl) {
-    const ghBase = options.githubFallbackUrl.replace(/\/+$/, '');
+    const ghBase = validateHttpsBaseUrl(options.githubFallbackUrl, 'githubFallbackUrl');
     return `${ghBase}/${cleanPath}`;
   }
 
-  const r2Base = (options.r2BaseUrl ?? DEFAULT_R2_BUNDLES_ORIGIN).replace(/\/+$/, '');
-  if (options.version) {
-    return `${r2Base}/${cleanSlug}/${encodeURIComponent(options.version)}/${cleanPath}`;
+  const r2Base = validateHttpsBaseUrl(
+    options.r2BaseUrl ?? DEFAULT_R2_BUNDLES_ORIGIN,
+    'r2BaseUrl',
+  );
+  if (options.version !== undefined) {
+    const safeVersion = validateBundleVersion(options.version);
+    return `${r2Base}/${cleanSlug}/${encodeURIComponent(safeVersion)}/${cleanPath}`;
   }
   return `${r2Base}/${cleanSlug}/${cleanPath}`;
 }
@@ -469,11 +510,23 @@ export async function invokeStudio<T = unknown>(
   cmd: string,
   args?: Record<string, unknown>,
 ): Promise<T> {
+  const cleanSlug = typeof slug === 'string' ? slug.trim().toLowerCase() : '';
+  if (
+    !STUDIO_SLUG_RE.test(cleanSlug) ||
+    RESERVED_STUDIO_SLUGS.has(cleanSlug) ||
+    cleanSlug.includes(':') ||
+    cleanSlug.includes('|')
+  ) {
+    throw new Error(`Invalid studio slug for invokeStudio: ${String(slug)}`);
+  }
+  if (typeof cmd !== 'string' || cmd.length === 0 || cmd.includes('|') || cmd.includes('\0')) {
+    throw new Error(`Invalid studio command for invokeStudio: ${String(cmd)}`);
+  }
   const raw = getRawInvoke();
   if (!raw) {
-    throw new Error(`Tauri IPC unavailable for ${slug}:${cmd}`);
+    throw new Error(`Tauri IPC unavailable for ${cleanSlug}:${cmd}`);
   }
-  const qualified = isOsiMobileHost() && !cmd.startsWith('plugin:') ? `plugin:${slug}|${cmd}` : cmd;
+  const qualified = isOsiMobileHost() && !cmd.startsWith('plugin:') ? `plugin:${cleanSlug}|${cmd}` : cmd;
   return raw<T>(qualified, args);
 }
 
@@ -657,11 +710,17 @@ export async function listenOsiEvent<T = unknown>(
     | undefined;
   if (internals?.invoke && typeof internals.transformCallback === 'function') {
     const handlerId = internals.transformCallback((ev) => handler(ev.payload));
-    const eventId = await internals.invoke<number>('plugin:event|listen', {
-      event: eventName,
-      target: { kind: 'Any' },
-      handler: handlerId,
-    });
+    let eventId: number;
+    try {
+      eventId = await internals.invoke<number>('plugin:event|listen', {
+        event: eventName,
+        target: { kind: 'Any' },
+        handler: handlerId,
+      });
+    } catch (err) {
+      internals.unregisterCallback?.(handlerId);
+      throw err;
+    }
     return () => {
       void internals.invoke?.('plugin:event|unlisten', { event: eventName, eventId }).catch(() => {});
       internals.unregisterCallback?.(handlerId);

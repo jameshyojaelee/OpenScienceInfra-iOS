@@ -676,3 +676,96 @@ test('Loop 11 P0-5 & P0-6: verifyR2Parity catches generated/disk bundle drift, a
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Loop 12/13 P1-6 & P1-10: validates non-web-wasm apps before signing, enforces TUF consistent-snapshot upload ordering, rejects .p8/id_ed25519 secrets, and hardens canonicalJson', () => {
+  // 1. P1-10: canonicalJson rejects lone UTF-16 surrogates and unwraps Date.prototype.toJSON
+  assert.throws(() => canonicalJson('\uD800'), /surrogate/i);
+  assert.throws(() => canonicalJson({ ['\uDC00']: 1 }), /surrogate/i);
+  assert.equal(canonicalJson(new Date(0)), '"1970-01-01T00:00:00.000Z"');
+
+  // 2. P1-6: poisoned non-web-wasm app (uv-python) in public/registry.json MUST be refused before signing!
+  const { tmpRoot, repoRoot } = createIsolatedRepoFixture({ studios: [SYNTHETIC_STUDIOS[0]] });
+  try {
+    const regPath = path.join(repoRoot, 'apps', 'hub', 'public', 'registry.json');
+    const origReg = fs.readFileSync(regPath, 'utf8');
+    const poisoned = JSON.parse(origReg);
+    poisoned.apps.push({
+      id: '../evil-injected-app',
+      version: '../../9.9.9',
+      runtime: 'uv-python',
+      manifestSha256: 'not-even-a-sha',
+      platforms: {
+        'macos-arm64': {
+          url: 'http://evil.example/payload.tar.gz',
+          sha256: 'not-even-a-sha',
+        },
+      },
+    });
+    fs.writeFileSync(regPath, JSON.stringify(poisoned, null, 2));
+    assert.throws(
+      () => buildR2BundlesPackage({ repoRoot, outDir: path.join(tmpRoot, 'out-poison'), seed: 'poison-seed' }),
+      /Invalid studio slug|Invalid studio version|parity verification failed/i,
+    );
+
+    // Valid slug/version but untrusted http:// URL on uv-python MUST also fail!
+    const poisonedUrl = JSON.parse(origReg);
+    poisonedUrl.apps.push({
+      id: 'lab-skills',
+      version: '0.1.0',
+      runtime: 'uv-python',
+      manifestSha256: 'a'.repeat(64),
+      platforms: {
+        'any-python': {
+          url: 'http://evil.example/lab-skills.tar.gz',
+          sha256: 'a'.repeat(64),
+        },
+      },
+    });
+    fs.writeFileSync(regPath, JSON.stringify(poisonedUrl, null, 2));
+    assert.throws(
+      () => buildR2BundlesPackage({ repoRoot, outDir: path.join(tmpRoot, 'out-poison2'), seed: 'poison-seed' }),
+      /untrusted or non-HTTPS url/i,
+    );
+
+    // Restore clean registry and verify TUF consistent-snapshot upload ordering
+    fs.writeFileSync(regPath, origReg);
+    const outOrder = path.join(tmpRoot, 'out-order');
+    const built = buildR2BundlesPackage({
+      repoRoot,
+      outDir: outOrder,
+      seed: 'order-seed',
+      strictParity: true,
+    });
+    const keys = built.uploadPlan.objects.map((o) => o.key);
+    const idx = (k) => keys.indexOf(k);
+    assert.ok(idx('tuf/1.root.json') < idx('registry.json.sig'));
+    assert.ok(idx('tuf/2.targets.json') < idx('registry.json.sig'));
+    assert.ok(idx('tuf/2.snapshot.json') < idx('registry.json.sig'));
+    assert.ok(idx('registry.json.sig') < idx('registry.json'));
+    assert.ok(idx('registry.json') < idx('tuf/targets.json'));
+    assert.ok(idx('tuf/targets.json') < idx('tuf/snapshot.json'));
+    assert.equal(idx('tuf/timestamp.json'), keys.length - 1, 'tuf/timestamp.json must be uploaded strictly last');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 3. P1-6: expanded secret file denylist rejects .p8, id_ed25519, id_rsa, .jks, credentials.json
+  for (const secretName of ['AuthKey_1234.p8', 'id_ed25519', 'id_rsa', 'keystore.jks', 'credentials.json']) {
+    const fix = createIsolatedRepoFixture({
+      studios: [SYNTHETIC_STUDIOS[0]],
+      injectFile: {
+        slug: 'sigcurve',
+        apply: (dir) => fs.writeFileSync(path.join(dir, 'assets', secretName), 'TOP_SECRET'),
+      },
+    });
+    try {
+      assert.throws(
+        () => buildR2BundlesPackage({ repoRoot: fix.repoRoot, outDir: path.join(fix.tmpRoot, 'out'), seed: 'sec' }),
+        /Refusing to stage/i,
+        `expected secret rejection for ${secretName}`,
+      );
+    } finally {
+      fs.rmSync(fix.tmpRoot, { recursive: true, force: true });
+    }
+  }
+});

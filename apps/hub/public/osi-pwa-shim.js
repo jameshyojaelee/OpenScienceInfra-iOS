@@ -405,36 +405,113 @@
   var ALLOWED_PNG_CHUNKS = {
     IHDR: 1, PLTE: 1, tRNS: 1, pHYs: 1, sRGB: 1, gAMA: 1, cHRM: 1, IDAT: 1, IEND: 1,
   };
+  var FORBIDDEN_APNG_CHUNKS = { acTL: 1, fcTL: 1, fdAT: 1 };
+  var MAX_PNG_DIM = 65535;
+  var MAX_PNG_PIXELS = 64000000;
+
+  var CRC32_TABLE = (function () {
+    var table = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) {
+      var c = n;
+      for (var k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+
+  function computeCrc32(bytes, start, end) {
+    var c = 0xffffffff;
+    for (var i = start; i < end; i++) {
+      c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function isValidPngBitDepth(colorType, bitDepth) {
+    if (colorType === 0) return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16;
+    if (colorType === 2 || colorType === 4 || colorType === 6) return bitDepth === 8 || bitDepth === 16;
+    if (colorType === 3) return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8;
+    return false;
+  }
 
   function stripPngMetadataBytes(bytes) {
     var sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    if (bytes.length < 33) throw new Error('Invalid PNG in SVG <image>');
+    if (bytes.length < 33) throw new Error('Invalid PNG');
     for (var s = 0; s < 8; s++) {
-      if (bytes[s] !== sig[s]) throw new Error('Invalid PNG header in SVG <image>');
+      if (bytes[s] !== sig[s]) throw new Error('Invalid PNG header');
     }
     var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     var pos = 8;
     var kept = [bytes.subarray(0, 8)];
+    var idatChunks = [];
+    var idatTotalLen = 0;
     var sawIhdr = false, sawIdat = false, sawIend = false;
     while (pos + 12 <= bytes.length) {
       var len = dv.getUint32(pos, false);
-      if (pos + 12 + len > bytes.length) throw new Error('Truncated PNG chunk in SVG <image>');
+      if (len > 0x7fffffff || pos + 12 + len > bytes.length) throw new Error('Truncated PNG chunk');
       var type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
-      if (type === 'acTL') throw new Error('Animated APNG is not permitted in SVG <image>');
-      if (pos === 8 && type !== 'IHDR') throw new Error('PNG must begin with IHDR');
-      if (type === 'IHDR') sawIhdr = true;
-      if (type === 'IDAT') sawIdat = true;
+      var expectedCrc = dv.getUint32(pos + 8 + len, false);
+      var actualCrc = computeCrc32(bytes, pos + 4, pos + 8 + len);
+      if (actualCrc !== expectedCrc) {
+        throw new Error('PNG chunk CRC-32 mismatch (' + type + ')');
+      }
+      if (FORBIDDEN_APNG_CHUNKS[type]) throw new Error('Animated APNG is not permitted (' + type + ')');
+      if (pos === 8) {
+        if (type !== 'IHDR') throw new Error('PNG must begin with IHDR');
+      } else if (type === 'IHDR') {
+        throw new Error('Duplicate IHDR chunk in PNG');
+      }
+      if (type === 'IHDR') {
+        if (len !== 13) throw new Error('Invalid PNG IHDR length');
+        var width = dv.getUint32(pos + 8, false);
+        var height = dv.getUint32(pos + 12, false);
+        var bitDepth = bytes[pos + 16];
+        var colorType = bytes[pos + 17];
+        var compression = bytes[pos + 18];
+        var filterMethod = bytes[pos + 19];
+        var interlace = bytes[pos + 20];
+        if (
+          width === 0 || height === 0 ||
+          width > MAX_PNG_DIM || height > MAX_PNG_DIM ||
+          width * height > MAX_PNG_PIXELS ||
+          !isValidPngBitDepth(colorType, bitDepth) ||
+          compression !== 0 || filterMethod !== 0 ||
+          (interlace !== 0 && interlace !== 1)
+        ) {
+          throw new Error('Invalid or excessive PNG IHDR parameters');
+        }
+        sawIhdr = true;
+      }
+      if (type === 'IDAT') {
+        sawIdat = true;
+        idatChunks.push(bytes.subarray(pos + 8, pos + 8 + len));
+        idatTotalLen += len;
+      }
       if (ALLOWED_PNG_CHUNKS[type]) {
         kept.push(bytes.subarray(pos, pos + 12 + len));
       }
       pos += 12 + len;
       if (type === 'IEND') {
+        if (len !== 0) throw new Error('Invalid PNG IEND length');
         sawIend = true;
         break;
       }
     }
     if (!sawIhdr || !sawIdat || !sawIend || pos !== bytes.length) {
-      throw new Error('Malformed or trailing bytes in SVG PNG <image>');
+      throw new Error('Malformed or trailing bytes in PNG');
+    }
+    // Validate RFC 1950 zlib framing on concatenated IDAT stream (CMF/FLG checksum + non-empty payload + Adler32)
+    if (idatTotalLen < 6) throw new Error('Invalid PNG IDAT zlib stream');
+    var firstTwo = [];
+    for (var ci = 0; ci < idatChunks.length && firstTwo.length < 2; ci++) {
+      var ch = idatChunks[ci];
+      for (var bi = 0; bi < ch.length && firstTwo.length < 2; bi++) firstTwo.push(ch[bi]);
+    }
+    var cmf = firstTwo[0], flg = firstTwo[1];
+    if ((cmf & 0x0f) !== 8 || (cmf >>> 4) > 7 || ((cmf * 256 + flg) % 31) !== 0) {
+      throw new Error('Corrupt PNG IDAT zlib header');
     }
     var total = 0;
     for (var k = 0; k < kept.length; k++) total += kept[k].length;
@@ -447,15 +524,36 @@
     return out;
   }
 
+  function isJpegSofMarker(marker) {
+    return (
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf)
+    );
+  }
+
+  function isAllowedJpegSegmentMarker(marker) {
+    return (
+      isJpegSofMarker(marker) ||
+      marker === 0xc4 || // DHT
+      marker === 0xcc || // DAC
+      marker === 0xdb || // DQT
+      marker === 0xdd || // DRI
+      marker === 0xda    // SOS
+    );
+  }
+
   function stripJpegMetadataBytes(bytes) {
     if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
-      throw new Error('Invalid JPEG in SVG <image>');
+      throw new Error('Invalid JPEG');
     }
     var kept = [bytes.subarray(0, 2)];
     var pos = 2;
+    var sawSof = false;
     var sawEoi = false;
     while (pos < bytes.length) {
-      if (bytes[pos] !== 0xff) throw new Error('Malformed JPEG marker in SVG <image>');
+      if (bytes[pos] !== 0xff) throw new Error('Malformed JPEG marker');
       while (pos < bytes.length && bytes[pos] === 0xff) pos++;
       if (pos >= bytes.length) throw new Error('Truncated JPEG marker');
       var marker = bytes[pos++];
@@ -464,41 +562,90 @@
         sawEoi = true;
         break;
       }
-      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+      if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
         kept.push(new Uint8Array([0xff, marker]));
         continue;
       }
       if (pos + 2 > bytes.length) throw new Error('Truncated JPEG segment length');
       var segLen = (bytes[pos] << 8) | bytes[pos + 1];
       if (segLen < 2 || pos + segLen > bytes.length) throw new Error('Invalid JPEG segment length');
-      var isExifOrComment = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
-      if (!isExifOrComment) {
-        var segOut = new Uint8Array(2 + segLen);
-        segOut[0] = 0xff;
-        segOut[1] = marker;
-        segOut.set(bytes.subarray(pos, pos + segLen), 2);
-        kept.push(segOut);
+
+      if (marker === 0xe0) {
+        // JFIF APP0: strip any embedded RGB or JFXX thumbnails, emitting ONLY the clean 14-byte JFIF header
+        var segData = bytes.subarray(pos + 2, pos + segLen);
+        if (
+          segData.length >= 14 &&
+          segData[0] === 0x4a && segData[1] === 0x46 && segData[2] === 0x49 &&
+          segData[3] === 0x46 && segData[4] === 0x00
+        ) {
+          var cleanJfif = new Uint8Array(18);
+          cleanJfif[0] = 0xff;
+          cleanJfif[1] = 0xe0;
+          cleanJfif[2] = 0x00;
+          cleanJfif[3] = 0x10; // length 16 (2 + 14)
+          cleanJfif.set(segData.subarray(0, 12), 4); // JFIF\0 + version + units + X/Y density
+          cleanJfif[16] = 0x00; // Xthumbnail = 0
+          cleanJfif[17] = 0x00; // Ythumbnail = 0
+          kept.push(cleanJfif);
+        }
+        pos += segLen;
+        continue;
       }
+
+      if ((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe) {
+        // Strip EXIF, XMP, ICC, Adobe APP*, and COM comments
+        pos += segLen;
+        continue;
+      }
+
+      if (!isAllowedJpegSegmentMarker(marker)) {
+        throw new Error('Disallowed or reserved JPEG marker: 0x' + marker.toString(16));
+      }
+
+      if (isJpegSofMarker(marker)) {
+        sawSof = true;
+      }
+
+      var segOut = new Uint8Array(2 + segLen);
+      segOut[0] = 0xff;
+      segOut[1] = marker;
+      segOut.set(bytes.subarray(pos, pos + segLen), 2);
+      kept.push(segOut);
       pos += segLen;
+
       if (marker === 0xda) {
-        // Entropy-coded scan data runs until EOI (0xFF 0xD9)
+        if (!sawSof) throw new Error('JPEG SOS encountered before SOF');
+        // Parse byte-stuffed entropy-coded scan data properly (0xFF 0x00 stuffed, 0xFF 0xD0..0xD7 RST)
         var scanStart = pos;
-        var foundEoi = -1;
-        for (var i = pos; i + 1 < bytes.length; i++) {
-          if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) {
-            foundEoi = i;
+        var i = pos;
+        while (i < bytes.length) {
+          if (bytes[i] !== 0xff) {
+            i++;
+            continue;
+          }
+          var markerStart = i;
+          while (i < bytes.length && bytes[i] === 0xff) i++;
+          if (i >= bytes.length) throw new Error('Truncated JPEG scan marker');
+          var nextByte = bytes[i++];
+          if (nextByte === 0x00 || (nextByte >= 0xd0 && nextByte <= 0xd7)) {
+            continue;
+          }
+          if (nextByte === 0xd9) {
+            if (i !== bytes.length) throw new Error('Malformed or trailing bytes after JPEG EOI');
+            kept.push(bytes.subarray(scanStart, i));
+            sawEoi = true;
+            pos = i;
             break;
           }
+          // Another valid JPEG segment follows this scan (e.g. progressive JPEG multiple SOS)
+          kept.push(bytes.subarray(scanStart, markerStart));
+          pos = markerStart;
+          break;
         }
-        if (foundEoi === -1 || foundEoi + 2 !== bytes.length) {
-          throw new Error('Malformed or trailing bytes after JPEG EOI');
-        }
-        kept.push(bytes.subarray(scanStart, foundEoi + 2));
-        sawEoi = true;
-        break;
+        if (sawEoi) break;
       }
     }
-    if (!sawEoi) throw new Error('Unterminated JPEG in SVG <image>');
+    if (!sawSof || !sawEoi) throw new Error('Invalid or unterminated JPEG');
     var total = 0;
     for (var k = 0; k < kept.length; k++) total += kept[k].length;
     var out = new Uint8Array(total);
@@ -624,10 +771,14 @@
         var k = attr.name;
         var v = attr.value;
         if (k === 'xmlns' || k.indexOf('xmlns:') === 0 || k === 'href' || k === 'xlink:href') continue;
-        if (k.indexOf('on') === 0 || k === 'class' || k === 'role' || k.indexOf('data-') === 0 || k.indexOf('aria-') === 0) continue;
-        if (SVG_ATTRS[k] && safeSvgAttrVal(k, v)) {
-          buf += ' ' + k + '="' + xmlEsc(v) + '"';
+        if (k.indexOf('on') === 0 || k === 'class' || k === 'role' || k.indexOf('data-') === 0 || k.indexOf('aria-') === 0 || k.indexOf('xml:') === 0) continue;
+        if (!SVG_ATTRS[k]) {
+          throw new Error('SVG contains unsupported visual attribute: ' + k);
         }
+        if (!safeSvgAttrVal(k, v)) {
+          throw new Error('SVG contains unsafe value for attribute: ' + k);
+        }
+        buf += ' ' + k + '="' + xmlEsc(v) + '"';
       }
       buf += '>';
       for (var n = 0; n < el.childNodes.length; n++) {
@@ -661,6 +812,49 @@
       baseMime === 'image/svg+xml' ||
       lowerName.slice(-4) === '.svg'
     );
+  }
+
+  function isPngHandoffMedia(contract, mimeType, fileName) {
+    var baseMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+    var lowerName = String(fileName || '').toLowerCase();
+    return (
+      contract === 'osi.panel.png/1' ||
+      baseMime === 'image/png' ||
+      lowerName.slice(-4) === '.png'
+    );
+  }
+
+  var HOST_PATH_RE = /file:\/\/|(?:^|[\s=:(\["',;])~\/|(?:^|[^A-Za-z])[A-Za-z]:[\\/]|^\\\\|(?:^|[\s=:(\["',;])\/(?:users|var|private|home|tmp|etc|volumes|mnt|opt|gpfs|scratch|library|root)\//i;
+  var CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+  function assertSafeHandoffFieldValue(val, fieldName, depth) {
+    if (depth > 16) throw new Error('Handoff ' + fieldName + ' nesting too deep');
+    if (val === null || val === undefined) return;
+    if (typeof val === 'string') {
+      if (val.length > 4096 || CONTROL_OR_BIDI_RE.test(val) || HOST_PATH_RE.test(val.trim())) {
+        throw new Error('Invalid handoff ' + fieldName + ' (control characters or host file paths are prohibited)');
+      }
+      return;
+    }
+    if (Array.isArray(val)) {
+      if (val.length > 256) throw new Error('Handoff ' + fieldName + ' array exceeds limit');
+      for (var i = 0; i < val.length; i++) {
+        assertSafeHandoffFieldValue(val[i], fieldName + '[' + i + ']', depth + 1);
+      }
+      return;
+    }
+    if (typeof val === 'object') {
+      var keys = Object.keys(val);
+      if (keys.length > 256) throw new Error('Handoff ' + fieldName + ' object exceeds limit');
+      for (var k = 0; k < keys.length; k++) {
+        var key = keys[k];
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          throw new Error('Forbidden prototype key in handoff ' + fieldName);
+        }
+        assertSafeHandoffFieldValue(key, fieldName + '.' + key, depth + 1);
+        assertSafeHandoffFieldValue(val[key], fieldName + '.' + key, depth + 1);
+      }
+    }
   }
 
   function openDb() {
@@ -1169,13 +1363,20 @@
           throw new Error('osi.panel.svg* payloadContract requires image/svg+xml MIME or .svg fileName');
         }
         var rawLabel = String(inp.label || rawFileName || 'Handoff');
-        if (
-          rawLabel.length > 512 ||
-          /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(rawLabel) ||
-          /file:\/\/|(?:^|[^A-Za-z])[A-Za-z]:[\\/]|^\\\\|\/(?:users|var|private|home|tmp|etc|volumes|mnt|opt|gpfs|scratch)\//i.test(rawLabel.trim())
-        ) {
-          throw new Error('Invalid handoff label (control characters or host file paths are prohibited)');
+        if (rawLabel.length > 512) {
+          throw new Error('Invalid handoff label (exceeds max length)');
         }
+        assertSafeHandoffFieldValue(rawLabel, 'label', 0);
+        if (inp.metadata !== undefined) {
+          if (!inp.metadata || typeof inp.metadata !== 'object' || Array.isArray(inp.metadata)) {
+            throw new Error('Handoff metadata must be a plain object');
+          }
+          assertSafeHandoffFieldValue(inp.metadata, 'metadata', 0);
+        }
+        if (inp.sourceUri !== undefined) assertSafeHandoffFieldValue(String(inp.sourceUri), 'sourceUri', 0);
+        if (inp.sourceRev !== undefined) assertSafeHandoffFieldValue(String(inp.sourceRev), 'sourceRev', 0);
+        if (inp.appVersion !== undefined) assertSafeHandoffFieldValue(String(inp.appVersion), 'appVersion', 0);
+        if (inp.attachedFiles !== undefined) assertSafeHandoffFieldValue(inp.attachedFiles, 'attachedFiles', 0);
 
         var cleanSha256 = undefined;
         var storedBase64 = uint8ToBase64(hBytes);
@@ -1192,9 +1393,17 @@
           }
           cleanSha256 = sanitizedSvg.cleanSha256;
           storedBase64 = uint8ToBase64(sanitizedSvg.cleanBytes);
+        } else if (isPngHandoffMedia(hContract, hMime, rawFileName)) {
+          var sanitizedPngBytes = stripPngMetadataBytes(hBytes);
+          var pngCleanSha = await sha256Hex(sanitizedPngBytes);
+          if (inp.cleanSha256 && String(inp.cleanSha256).toLowerCase() !== pngCleanSha) {
+            throw new Error('cleanSha256 mismatch on PNG handoff');
+          }
+          cleanSha256 = pngCleanSha;
+          storedBase64 = uint8ToBase64(sanitizedPngBytes);
         } else if (inp.cleanSha256) {
           if (String(inp.cleanSha256).toLowerCase() !== hSha256) {
-            throw new Error('cleanSha256 must match rawSha256 for non-SVG handoffs');
+            throw new Error('cleanSha256 must match rawSha256 for non-SVG/PNG handoffs');
           }
           cleanSha256 = hSha256;
         }
@@ -1287,6 +1496,17 @@
             throw new Error('Handoff SVG cleanSha256 verification failed');
           }
           outB64 = uint8ToBase64(resanitized.cleanBytes);
+        } else if (isPngHandoffMedia(found.payload.payloadContract, found.payload.mimeType, found.payload.fileName)) {
+          var isV2PngHandoff = found.payload.schemaVersion === 'osi-handoff-v2' || found.payload.protocol === 'osi-handoff-v2';
+          if (isV2PngHandoff && !found.payload.cleanSha256) {
+            throw new Error('osi-handoff-v2 PNG handoff is missing cleanSha256');
+          }
+          var resanitizedPng = stripPngMetadataBytes(rawPayloadBytes);
+          var resanitizedPngSha = await sha256Hex(resanitizedPng);
+          if (found.payload.cleanSha256 && String(found.payload.cleanSha256).toLowerCase() !== resanitizedPngSha) {
+            throw new Error('Handoff PNG cleanSha256 verification failed');
+          }
+          outB64 = uint8ToBase64(resanitizedPng);
         }
         var receipts = (found.receipts && typeof found.receipts === 'object') ? Object.assign({}, found.receipts) : {};
         var existingConsumedAt = (receipts[toTarget] && receipts[toTarget].consumedAtIso) || found.payload.consumedAtIso || null;
@@ -1508,6 +1728,13 @@
         if (nextTier !== 'strict_offline' && nextTier !== 'summary_only' && nextTier !== 'open_local_default') {
           throw new Error('Invalid privacy tier: ' + nextTier);
         }
+        var tierRank = { open_local_default: 0, summary_only: 1, strict_offline: 2 };
+        var currentTier = localStorage.getItem(OFFLINE_KEY) === '1'
+          ? 'strict_offline'
+          : (localStorage.getItem(PRIVACY_KEY_PREFIX + normalizedStudio) || 'summary_only');
+        if (slug !== 'hub' && (nextTier === 'open_local_default' || tierRank[nextTier] < tierRank[currentTier])) {
+          throw new Error('Permission denied: studio ' + slug + ' cannot downgrade privacy tier from ' + currentTier + ' to ' + nextTier);
+        }
         localStorage.setItem(PRIVACY_KEY_PREFIX + normalizedStudio, nextTier);
         return nextTier;
       }
@@ -1643,8 +1870,8 @@
     },
   });
 
-  window.__TAURI__ = {
-    core: {
+  var frozenTauriApi = Object.freeze({
+    core: Object.freeze({
       invoke: async function (command, args) {
         if (typeof command === 'string') {
           if (command.indexOf('plugin:osi-platform|') === 0) {
@@ -1668,13 +1895,16 @@
             return [];
           }
           if (command === 'osi_host_enabled_studios') {
+            if (slug !== 'hub') {
+              throw new Error('Permission denied: Hub shell only');
+            }
             return ['pstash', 'flowcyto', 'pixelogy', 'cytocount', 'bondsmith', 'sigcurve', 'figsmith'];
           }
         }
         throw new Error('PWA mode: command unavailable (' + command + ')');
       },
-    },
-    event: {
+    }),
+    event: Object.freeze({
       listen: async function (eventName, handler) {
         if (!listeners.has(eventName)) listeners.set(eventName, new Set());
         listeners.get(eventName).add(handler);
@@ -1683,8 +1913,17 @@
           if (set) set.delete(handler);
         };
       },
-    },
-  };
+    }),
+  });
+  try {
+    Object.defineProperty(window, '__TAURI__', {
+      value: frozenTauriApi,
+      writable: false,
+      configurable: false,
+    });
+  } catch (_) {
+    window.__TAURI__ = frozenTauriApi;
+  }
 
   document.documentElement.classList.add('osi-mobile-host', 'osi-pwa-mode');
   document.documentElement.dataset.osiStudio = slug;

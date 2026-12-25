@@ -1,5 +1,8 @@
 name: Open Science Infra iOS & iPadOS CI / TestFlight
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]

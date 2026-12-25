@@ -27,7 +27,6 @@ function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_MODULE_PATH,
     'playwright',
-    '/scratch/jameslee/pw-test/node_modules/playwright',
   ].filter(Boolean);
   for (const mod of candidates) {
     try {
