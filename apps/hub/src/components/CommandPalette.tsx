@@ -488,12 +488,16 @@ export function CommandPalette({
 
     const toRestore = previousFocusRef.current;
     previousFocusRef.current = null;
-    if (
-      toRestore &&
-      document.contains(toRestore) &&
-      document.querySelector('[role="dialog"][aria-modal="true"]') === null
-    ) {
-      toRestore.focus();
+    if (toRestore && document.contains(toRestore)) {
+      const openModalDialogs = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+      );
+      const canRestoreFocus =
+        openModalDialogs.length === 0 ||
+        openModalDialogs.some((dlg) => dlg.contains(toRestore));
+      if (canRestoreFocus) {
+        toRestore.focus();
+      }
     }
   }, [open]);
 
@@ -511,8 +515,8 @@ export function CommandPalette({
       const isRemoteLaunch =
         studio.bundled &&
         !isOsiDesktopHost() &&
-        !isNativeTauriRuntime() &&
-        (studio.deliveryMode === 'r2-lazy' || isRemoteUrl(studio.entry));
+        ((studio.deliveryMode === 'r2-lazy' && !isNativeTauriRuntime()) ||
+          isRemoteUrl(studio.entry));
       const metaBadge = !studio.bundled
         ? 'Pending'
         : strictOffline && isRemoteLaunch

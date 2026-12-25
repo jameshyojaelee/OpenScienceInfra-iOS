@@ -776,30 +776,50 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
         currentView={view}
         strictOffline={strictOffline}
         onLaunchStudio={(slug) => {
+          setConnectAiOpen(false);
+          setRecipeRunId(null);
+          setImportItems(null);
           launch(slug);
         }}
         onOpenAutoUiTool={(packId, capabilityId) => {
           platform.haptic('selection');
+          setConnectAiOpen(false);
+          setRecipeRunId(null);
+          setImportItems(null);
           setAutoUiPackId(packId);
           setAutoUiCapabilityId(capabilityId);
           setView('autoui');
         }}
         onOpenRun={(run) => {
           platform.haptic('selection');
+          setConnectAiOpen(false);
+          setRecipeRunId(null);
+          setImportItems(null);
           handleOpenContactSheet(run);
         }}
         onOpenVaultFile={(viewItem) => {
+          setConnectAiOpen(false);
+          setRecipeRunId(null);
+          setImportItems(null);
           openVaultFile(viewItem);
         }}
         onOpenHandoff={(handoff) => {
+          setConnectAiOpen(false);
+          setRecipeRunId(null);
+          setImportItems(null);
           openHandoff(handoff);
         }}
         onSwitchView={(nextView) => {
           platform.haptic('selection');
+          setConnectAiOpen(false);
+          setRecipeRunId(null);
+          setImportItems(null);
           setView(nextView);
         }}
         onOpenConnectAi={() => {
           platform.haptic('selection');
+          setRecipeRunId(null);
+          setImportItems(null);
           setConnectAiOpen(true);
         }}
       />

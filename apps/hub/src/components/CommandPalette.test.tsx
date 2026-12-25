@@ -516,9 +516,14 @@ describe('<App /> end-to-end Command Palette workflows & Strict Offline isolatio
     fireEvent.keyDown(aiDialog, { key: '/' });
     expect(screen.queryByTestId('command-palette')).toBeNull();
 
-    // Pressing Cmd+K while Connect AI is open opens Command Palette on top, and Escape closes ONLY Command Palette
+    // Pressing Cmd+K while Connect AI is open opens Command Palette on top; Escape closes ONLY Command Palette and restores focus inside Connect AI
+    const aiBrowserBtn = screen.getByTestId('ai-browser');
+    aiBrowserBtn.focus();
+    expect(document.activeElement).toBe(aiBrowserBtn);
+
     fireEvent.keyDown(document, { key: 'k', metaKey: true });
     const layeredInput = screen.getByTestId('command-palette-input') as HTMLInputElement;
+    expect(document.activeElement).toBe(layeredInput);
     fireEvent.change(layeredInput, { target: { value: 'flow' } });
     fireEvent.click(screen.getByTestId('command-palette-clear'));
     expect(layeredInput.value).toBe('');
@@ -527,6 +532,34 @@ describe('<App /> end-to-end Command Palette workflows & Strict Offline isolatio
     fireEvent.keyDown(layeredInput, { key: 'Escape' });
     expect(screen.queryByTestId('command-palette')).toBeNull();
     expect(screen.getByRole('dialog', { name: 'Connect Your AI' })).toBeTruthy();
+    expect(document.activeElement).toBe(aiBrowserBtn);
+
+    // Selecting a navigation action (e.g. `Catalog`) via Cmd+K while Connect AI is open dismisses Connect AI cleanly
+    fireEvent.keyDown(document, { key: 'k', metaKey: true });
+    fireEvent.change(screen.getByTestId('command-palette-input'), {
+      target: { value: 'Catalog' },
+    });
+    fireEvent.keyDown(screen.getByTestId('command-palette-input'), { key: 'Enter' });
+    expect(screen.queryByRole('dialog', { name: 'Connect Your AI' })).toBeNull();
+    expect(await screen.findByTestId('store-catalog')).toBeTruthy();
+
+    // Reopen Active Run -> open RecipeShareDrawer -> selecting `Connect AI` via Cmd+K dismisses RecipeShareDrawer so modals never stack
+    fireEvent.keyDown(document, { key: 'k', metaKey: true });
+    fireEvent.change(screen.getByTestId('command-palette-input'), {
+      target: { value: 'Contact Sheet' },
+    });
+    fireEvent.keyDown(screen.getByTestId('command-palette-input'), { key: 'Enter' });
+    expect(await screen.findByTestId('contact-sheet-qc')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('open-recipe'));
+    expect(await screen.findByRole('tab', { name: /Methods/i })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'k', metaKey: true });
+    fireEvent.change(screen.getByTestId('command-palette-input'), {
+      target: { value: 'Connect AI' },
+    });
+    fireEvent.keyDown(screen.getByTestId('command-palette-input'), { key: 'Enter' });
+    expect(screen.queryByRole('tab', { name: /Methods/i })).toBeNull();
+    expect(await screen.findByRole('dialog', { name: 'Connect Your AI' })).toBeTruthy();
 
     // Close Connect AI, reopen Command Palette, and dismiss via backdrop mousedown
     fireEvent.click(screen.getByRole('button', { name: /Close/i }));
@@ -569,5 +602,47 @@ describe('<App /> end-to-end Command Palette workflows & Strict Offline isolatio
     expect(await screen.findByText(/Strict Offline Mode blocked loading pStash/i)).toBeTruthy();
     expect(navigate).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows Offline blocked badge on native iOS Tauri runtime when studio.entry is an explicit remote URL under strictOffline', async () => {
+    window.__TAURI_INTERNALS__ = {
+      invoke: vi.fn() as unknown as <T = unknown>(
+        cmd: string,
+        args?: Record<string, unknown>,
+      ) => Promise<T>,
+    };
+    try {
+      const remoteEntryStudios = STUDIOS.map((s) =>
+        s.slug === 'pstash'
+          ? { ...s, deliveryMode: undefined, entry: 'https://bundles.openscienceinfra.com/pstash/0.2.1/index.html' }
+          : { ...s, deliveryMode: 'r2-lazy' as const, entry: './studios/' + s.slug + '/index.html' },
+      );
+      const getSystemInfo = vi.fn(async () => ({
+        deviceClass: 'ipad' as const,
+        osVersion: '18.2',
+        memoryTierMb: 8192,
+        safeAreaInsets: { top: 24, right: 0, bottom: 20, left: 0 },
+        vaultRoot: 'OSI-Vault',
+        strictOffline: true,
+        applePencilSupported: true,
+      }));
+      render(
+        <App
+          studios={remoteEntryStudios}
+          platform={fakePlatform({ getSystemInfo })}
+          navigate={vi.fn()}
+        />,
+      );
+      const offlineSwitch = screen.getByRole('switch', { name: 'Strict Offline Mode' });
+      await waitFor(() => expect(offlineSwitch.getAttribute('aria-checked')).toBe('true'));
+
+      fireEvent.keyDown(document, { key: 'k', metaKey: true });
+      // Remote HTTP(S) entry shows 'Offline blocked' even on native iOS Tauri runtime (matching App.tsx launch guard)
+      expect(within(screen.getByTestId('command-item-studio:pstash')).getByText('Offline blocked')).toBeTruthy();
+      // Local bundled entry on native iOS does NOT show 'Offline blocked'
+      expect(within(screen.getByTestId('command-item-studio:flowcyto')).queryByText('Offline blocked')).toBeNull();
+    } finally {
+      delete window.__TAURI_INTERNALS__;
+    }
   });
 });
