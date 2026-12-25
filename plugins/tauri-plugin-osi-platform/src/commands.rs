@@ -47,10 +47,6 @@ fn decode_b64(field: &str, value: &str, limit: usize) -> Result<Vec<u8>> {
     Ok(B64.decode(value.as_bytes())?)
 }
 
-fn valid_port(port: &str) -> bool {
-    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
-}
-
 fn valid_studio_slug_strict(raw: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
     let ok = !lower.is_empty()
@@ -102,12 +98,12 @@ fn is_allowed_app_origin(scheme: &str, host: &str) -> bool {
         "tauri" => host == "localhost",
         "http" => {
             host == "tauri.localhost"
-                || host == "localhost"
-                || host == "127.0.0.1"
-                || host.strip_prefix("localhost:").is_some_and(valid_port)
-                || host.strip_prefix("127.0.0.1:").is_some_and(valid_port)
+                || (cfg!(any(debug_assertions, test))
+                    && (host == "localhost:5180"
+                        || host == "127.0.0.1:5180"
+                        || (cfg!(test) && (host == "localhost" || host == "127.0.0.1"))))
         }
-        "https" => host == "tauri.localhost" || host == "app.openscienceinfra.com",
+        "https" => host == "tauri.localhost",
         _ => false,
     }
 }
@@ -147,25 +143,50 @@ pub fn classify_caller_url(url: &str) -> Result<CallerIdentity> {
     let host = raw_host.to_ascii_lowercase();
 
     if scheme == "osiapp" {
-        if host == "hub" {
-            return Ok(CallerIdentity::Hub);
+        #[cfg(target_os = "ios")]
+        {
+            return Err(Error::PermissionDenied(
+                "osiapp:// scheme is not enabled on iOS".into(),
+            ));
         }
-        return valid_studio_slug_strict(&host)
-            .map(CallerIdentity::Studio)
-            .ok_or_else(|| Error::PermissionDenied(format!("invalid osiapp studio host {host:?}")));
+        #[cfg(not(target_os = "ios"))]
+        {
+            if host == "hub" {
+                return Ok(CallerIdentity::Hub);
+            }
+            return valid_studio_slug_strict(&host)
+                .map(CallerIdentity::Studio)
+                .ok_or_else(|| {
+                    Error::PermissionDenied(format!("invalid osiapp studio host {host:?}"))
+                });
+        }
     }
 
     if matches!(scheme.as_str(), "http" | "https") {
         if let Some(after) = host.strip_prefix("osiapp.") {
-            let candidate = after.strip_suffix(".localhost").unwrap_or(after);
-            if candidate == "hub" {
-                return Ok(CallerIdentity::Hub);
+            #[cfg(target_os = "ios")]
+            {
+                let _ = after;
+                return Err(Error::PermissionDenied(
+                    "osiapp localhost origins are not enabled on iOS".into(),
+                ));
             }
-            return valid_studio_slug_strict(candidate)
-                .map(CallerIdentity::Studio)
-                .ok_or_else(|| {
-                    Error::PermissionDenied(format!("invalid osiapp localhost host {host:?}"))
-                });
+            #[cfg(not(target_os = "ios"))]
+            {
+                let Some(candidate) = after.strip_suffix(".localhost") else {
+                    return Err(Error::PermissionDenied(format!(
+                        "invalid osiapp host without .localhost suffix: {host:?}"
+                    )));
+                };
+                if candidate == "hub" {
+                    return Ok(CallerIdentity::Hub);
+                }
+                return valid_studio_slug_strict(candidate)
+                    .map(CallerIdentity::Studio)
+                    .ok_or_else(|| {
+                        Error::PermissionDenied(format!("invalid osiapp localhost host {host:?}"))
+                    });
+            }
         }
     }
 
@@ -279,6 +300,27 @@ fn resolve_webview_caller<R: Runtime>(
     resolve_caller_identity(webview.label(), &url, latched.as_deref())
 }
 
+fn caller_vault_key(caller_slug: &str) -> Result<String> {
+    if crate::vault::studio_folder(caller_slug).is_ok() {
+        return Ok(caller_slug.to_owned());
+    }
+    if crate::vault::is_valid_studio_slug(caller_slug) {
+        return Ok(format!("apps/{caller_slug}"));
+    }
+    Err(Error::UnknownStudio(caller_slug.to_owned()))
+}
+
+fn is_clinical_imaging_extension(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "svs" | "scn" | "ndpi" | "mrxs" | "dcm" | "qptiff" | "nii"
+    )
+}
+
 pub(crate) fn enforce_studio_import_slug(
     caller: &CallerIdentity,
     requested: Option<String>,
@@ -286,21 +328,27 @@ pub(crate) fn enforce_studio_import_slug(
     match caller {
         CallerIdentity::Hub => {
             if let Some(slug) = requested.as_deref().filter(|s| !s.trim().is_empty()) {
-                crate::vault::studio_folder(slug)?;
+                crate::vault::studio_folder_path(slug)?;
             }
             Ok(requested)
         }
         CallerIdentity::Studio(caller_slug) => {
-            let caller_folder = crate::vault::studio_folder_path(caller_slug)?;
+            let caller_key = caller_vault_key(caller_slug)?;
+            let caller_folder = crate::vault::studio_folder_path(&caller_key)?;
             if let Some(req) = requested.as_deref().filter(|s| !s.trim().is_empty()) {
-                let req_folder = crate::vault::studio_folder_path(req)?;
+                let req_key = if req.eq_ignore_ascii_case(caller_slug) {
+                    caller_key.clone()
+                } else {
+                    req.to_owned()
+                };
+                let req_folder = crate::vault::studio_folder_path(&req_key)?;
                 if req_folder != caller_folder {
                     return Err(Error::PermissionDenied(format!(
                         "studio {caller_slug:?} cannot import or export into {req:?}"
                     )));
                 }
             }
-            Ok(Some(caller_slug.clone()))
+            Ok(Some(caller_key))
         }
     }
 }
@@ -312,16 +360,22 @@ pub(crate) fn enforce_studio_vault_list(
     match caller {
         CallerIdentity::Hub => Ok(requested.map(str::to_owned)),
         CallerIdentity::Studio(caller_slug) => {
-            let caller_folder = crate::vault::studio_folder_path(caller_slug)?;
+            let caller_key = caller_vault_key(caller_slug)?;
+            let caller_folder = crate::vault::studio_folder_path(&caller_key)?;
             if let Some(req) = requested.filter(|s| !s.trim().is_empty()) {
-                let req_folder = crate::vault::studio_folder_path(req)?;
+                let req_key = if req.eq_ignore_ascii_case(caller_slug) {
+                    caller_key.clone()
+                } else {
+                    req.to_owned()
+                };
+                let req_folder = crate::vault::studio_folder_path(&req_key)?;
                 if req_folder != caller_folder {
                     return Err(Error::PermissionDenied(format!(
                         "studio {caller_slug:?} cannot list vault folder {req:?}"
                     )));
                 }
             }
-            Ok(Some(caller_slug.clone()))
+            Ok(Some(caller_key))
         }
     }
 }
@@ -329,23 +383,32 @@ pub(crate) fn enforce_studio_vault_list(
 pub(crate) fn enforce_studio_vault_write(
     caller: &CallerIdentity,
     requested_studio: &str,
-) -> Result<()> {
-    let requested_folder = crate::vault::studio_folder_path(requested_studio)?;
+) -> Result<String> {
     match caller {
-        CallerIdentity::Hub => Ok(()),
+        CallerIdentity::Hub => {
+            crate::vault::studio_folder_path(requested_studio)?;
+            Ok(requested_studio.to_owned())
+        }
         CallerIdentity::Studio(caller_slug) => {
+            let caller_key = caller_vault_key(caller_slug)?;
+            let caller_folder = crate::vault::studio_folder_path(&caller_key)?;
+            let req_key = if requested_studio.trim().eq_ignore_ascii_case(caller_slug) {
+                caller_key.clone()
+            } else {
+                requested_studio.to_owned()
+            };
+            let requested_folder = crate::vault::studio_folder_path(&req_key)?;
             if requested_folder == HANDOFF_FOLDER || requested_folder == REVIEWS_FOLDER {
                 return Err(Error::PermissionDenied(format!(
                     "studio {caller_slug:?} cannot write directly into {requested_folder}"
                 )));
             }
-            let caller_folder = crate::vault::studio_folder_path(caller_slug)?;
             if caller_folder != requested_folder {
                 return Err(Error::PermissionDenied(format!(
                     "studio {caller_slug:?} cannot write into studio folder {requested_studio:?}"
                 )));
             }
-            Ok(())
+            Ok(caller_key)
         }
     }
 }
@@ -358,12 +421,20 @@ pub(crate) fn enforce_studio_vault_read(
     let CallerIdentity::Studio(caller_slug) = caller else {
         return Ok(());
     };
-    let caller_folder = crate::vault::studio_folder_path(caller_slug)?;
+    let caller_key = caller_vault_key(caller_slug)?;
+    let caller_folder = crate::vault::studio_folder_path(&caller_key)?;
     if resolved_path.starts_with(vault.folder_dir(&caller_folder)) {
         return Ok(());
     }
     let handoff_dir = vault.folder_dir(HANDOFF_FOLDER);
     if resolved_path.starts_with(handoff_dir.join(UNROUTED_IMPORTS)) {
+        if is_clinical_imaging_extension(resolved_path)
+            && !caller_slug.eq_ignore_ascii_case("pixelogy")
+        {
+            return Err(Error::PermissionDenied(format!(
+                "studio {caller_slug:?} cannot read clinical imaging files from Imports"
+            )));
+        }
         return Ok(());
     }
     if let Ok(rel) = resolved_path.strip_prefix(&handoff_dir) {
@@ -372,25 +443,17 @@ pub(crate) fn enforce_studio_vault_read(
             .map(|c| c.as_os_str().to_string_lossy().into_owned())
             .collect();
         // `Handoff/Runs/<runId>/osi-refs.json` addressed to `caller_slug`
+        // Note: `Handoff/<uuid>/payload/*` is intentionally NOT readable via `vault_read_bytes`;
+        // studios MUST go through `consume_handoff` so the SVG firewall & integrity checks run.
         if comps.len() == 3 && comps[0] == "Runs" && comps[2] == "osi-refs.json" {
-            if let Ok(raw) = std::fs::read(resolved_path) {
+            if let Ok(raw) =
+                vault.read_resolved_bounded(resolved_path, "osi-refs.json", 4 * 1024 * 1024)
+            {
                 if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&raw) {
                     if doc
                         .get("studioSlug")
                         .and_then(|v| v.as_str())
                         .is_some_and(|s| s.eq_ignore_ascii_case(caller_slug))
-                    {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-        // `Handoff/<uuid>/...` where `caller_slug` is `from_app` or `to_app`
-        if let Some(first) = comps.first() {
-            if let Ok(uuid) = handoff::parse_handoff_id(first) {
-                if let Ok((from_app, to_app)) = handoff::handoff_participants(vault, &uuid) {
-                    if from_app.eq_ignore_ascii_case(caller_slug)
-                        || to_app.eq_ignore_ascii_case(caller_slug)
                     {
                         return Ok(());
                     }
@@ -441,15 +504,21 @@ pub(crate) fn enforce_studio_list_handoffs(
 #[command]
 pub(crate) async fn get_system_info<R: Runtime>(
     _app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
 ) -> Result<SystemInfo> {
+    let caller = resolve_webview_caller(&webview, &state.core)?;
     let native = state.native.system_info().await?;
+    let vault_root = match caller {
+        CallerIdentity::Hub => state.core.vault().root().to_string_lossy().into_owned(),
+        CallerIdentity::Studio(_) => "OSI-Vault".to_owned(),
+    };
     Ok(SystemInfo {
         device_class: native.device_class,
         os_version: native.os_version,
         memory_tier_mb: native.memory_tier_mb,
         safe_area_insets: native.safe_area_insets,
-        vault_root: state.core.vault().root().to_string_lossy().into_owned(),
+        vault_root,
         strict_offline: state.core.strict_offline(),
         apple_pencil_supported: native.apple_pencil_supported,
     })
@@ -563,7 +632,14 @@ pub(crate) async fn save_or_share_file<R: Runtime>(
     mime_type: Option<String>,
     anchor_rect: Option<AnchorRect>,
 ) -> Result<ShareResult> {
-    let _caller = resolve_webview_caller(&webview, &state.core)?;
+    let caller = resolve_webview_caller(&webview, &state.core)?;
+    if let CallerIdentity::Studio(ref slug) = caller {
+        if state.core.strict_offline() {
+            return Err(Error::PermissionDenied(format!(
+                "studio {slug:?} cannot export via external share sheet while Strict Offline Mode is active"
+            )));
+        }
+    }
     let mime_type = mime_type.unwrap_or_else(|| "application/octet-stream".into());
     handoff::validate_mime_type(&mime_type)?;
     let core = state.core.clone();
@@ -613,7 +689,9 @@ pub(crate) async fn vault_read_bytes<R: Runtime>(
     blocking(move || {
         let resolved = core.vault().resolve_existing(&path)?;
         enforce_studio_vault_read(&caller, core.vault(), &resolved)?;
-        let (_, bytes) = core.vault().read_bytes(&path)?;
+        let bytes = core
+            .vault()
+            .read_resolved_bounded(&resolved, &path, MAX_READ_BYTES)?;
         Ok(VaultReadResult {
             size_bytes: bytes.len() as u64,
             bytes_base64: B64.encode(&bytes),
@@ -632,12 +710,12 @@ pub(crate) async fn vault_write_bytes<R: Runtime>(
     bytes_base64: String,
 ) -> Result<PickedFile> {
     let caller = resolve_webview_caller(&webview, &state.core)?;
-    enforce_studio_vault_write(&caller, &studio_slug)?;
+    let resolved_studio_key = enforce_studio_vault_write(&caller, &studio_slug)?;
     let core = state.core.clone();
     blocking(move || {
         let bytes = decode_b64("bytesBase64", &bytes_base64, MAX_READ_BYTES as usize)?;
         core.vault()
-            .write_bytes(&studio_slug, &relative_name, &bytes)
+            .write_bytes(&resolved_studio_key, &relative_name, &bytes)
     })
     .await
 }
@@ -691,10 +769,25 @@ pub(crate) fn validate_clipboard_payload(payload: &MultiUtiClipboardPayload) -> 
 #[command]
 pub(crate) async fn write_clipboard_multi_uti<R: Runtime>(
     _app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
-    payload: MultiUtiClipboardPayload,
+    mut payload: MultiUtiClipboardPayload,
 ) -> Result<OkResult> {
+    let _caller = resolve_webview_caller(&webview, &state.core)?;
     validate_clipboard_payload(&payload)?;
+    if let Some(ref svg) = payload.svg_string {
+        let sanitized = crate::svg_firewall::sanitize_svg(svg.as_bytes())?;
+        if !sanitized.dropped_visuals.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "clipboard SVG uses unsupported features: {}",
+                sanitized.dropped_visuals.join(", ")
+            )));
+        }
+        payload.svg_string = Some(sanitized.clean);
+    }
+    if state.core.strict_offline() {
+        payload.local_only = Some(true);
+    }
     state.native.write_clipboard(payload).await?;
     Ok(OkResult { ok: true })
 }
@@ -707,13 +800,16 @@ pub(crate) async fn capture_lab_image<R: Runtime>(
     options: Option<LabImageCaptureOptions>,
 ) -> Result<Option<LabImageCaptureResult>> {
     let caller = resolve_webview_caller(&webview, &state.core)?;
-    if let CallerIdentity::Studio(ref slug) = caller {
-        if !matches!(slug.as_str(), "pixelogy" | "cytocount") {
+    let target_studio = match caller {
+        CallerIdentity::Hub => "pixelogy",
+        CallerIdentity::Studio(ref slug) if slug == "pixelogy" => "pixelogy",
+        CallerIdentity::Studio(ref slug) if slug == "cytocount" => "cytocount",
+        CallerIdentity::Studio(ref slug) => {
             return Err(Error::PermissionDenied(format!(
-                "studio {slug:?} cannot write lab camera captures into Imaging"
+                "studio {slug:?} cannot write lab camera captures into Imaging or CellCounts"
             )));
         }
-    }
+    };
     let options = options.unwrap_or_default();
     let staging = state.core.vault().scratch_dir("capture")?;
     let req = CaptureRequest {
@@ -733,7 +829,7 @@ pub(crate) async fn capture_lab_image<R: Runtime>(
     let core = state.core.clone();
     let label = options.label;
     blocking(move || {
-        core.import_capture(&staging, captured, label.as_deref())
+        core.import_capture_for_studio(&staging, captured, label.as_deref(), target_studio)
             .map(Some)
     })
     .await
@@ -746,8 +842,10 @@ pub(crate) async fn capture_lab_image<R: Runtime>(
 #[command]
 pub(crate) async fn video_export_probe<R: Runtime>(
     _app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
 ) -> Result<VideoExportCapabilities> {
+    let _caller = resolve_webview_caller(&webview, &state.core)?;
     state.native.video_probe().await
 }
 
@@ -964,9 +1062,11 @@ pub(crate) async fn list_handoffs<R: Runtime>(
 #[command]
 pub(crate) async fn trigger_haptic<R: Runtime>(
     _app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
     style: Option<HapticStyle>,
 ) -> Result<()> {
+    let _caller = resolve_webview_caller(&webview, &state.core)?;
     state.native.trigger_haptic(style.unwrap_or_default()).await
 }
 
@@ -990,9 +1090,11 @@ pub(crate) fn validate_odr_tag(tag: &str) -> Result<()> {
 #[command]
 pub(crate) async fn ensure_odr_pack<R: Runtime>(
     _app: AppHandle<R>,
+    webview: Webview<R>,
     state: State<'_, OsiPlatform<R>>,
     tag: String,
 ) -> Result<OdrPackResult> {
+    let _caller = resolve_webview_caller(&webview, &state.core)?;
     validate_odr_tag(&tag)?;
     let allow_download = !state.core.strict_offline();
     state.native.ensure_odr_pack(&tag, allow_download).await
@@ -1077,10 +1179,6 @@ mod tests {
                 "tauri://localhost/studios/flowcyto/index.html?file=a.fcs",
                 "flowcyto",
             ),
-            (
-                "https://app.openscienceinfra.com/studios/CytoCount/",
-                "cytocount",
-            ),
             ("osiapp://sigcurve/index.html", "sigcurve"),
             ("OSIAPP://SigCurve/index.html", "sigcurve"),
             ("http://osiapp.sigcurve.localhost/index.html", "sigcurve"),
@@ -1095,11 +1193,17 @@ mod tests {
             );
         }
 
-        // Foreign origins, userinfo `@`, dot segments, double-encoding, and `about:blank` MUST fail closed
+        // Foreign origins (including public https://app.openscienceinfra.com & bare osiapp.<slug>),
+        // arbitrary ports, userinfo `@`, dot segments, double-encoding, and `about:blank` MUST fail closed
         for bad in [
             "",
             "about:blank",
             "https://evil.example/index.html",
+            "https://app.openscienceinfra.com/index.html",
+            "https://app.openscienceinfra.com/studios/CytoCount/",
+            "https://osiapp.hub/index.html",
+            "http://osiapp.sigcurve/index.html",
+            "http://localhost:9999/index.html",
             "http://localhost:80@evil.com/index.html",
             "http://127.0.0.1:80@evil.com/",
             "http://localhost:99999/index.html",
@@ -1221,6 +1325,30 @@ mod tests {
             Some("sigcurve")
         )
         .is_err());
+        // Neither sender nor recipient studio can bypass `consume_handoff` via raw `vault_read_bytes`
+        // on `Handoff/<uuid>/payload/*`!
+        let resolved_raw_payload = core.vault().resolve_existing(&ho.file_path).unwrap();
+        assert!(
+            enforce_studio_vault_read(&pstash_caller, core.vault(), &resolved_raw_payload).is_err()
+        );
+        assert!(
+            enforce_studio_vault_read(&figsmith_caller, core.vault(), &resolved_raw_payload)
+                .is_err()
+        );
+
+        // Clinical WSI file in `Handoff/Imports` cannot be read by non-`pixelogy` studios
+        let imports_dir = core.vault().folder_dir(HANDOFF_FOLDER).join(UNROUTED_IMPORTS);
+        std::fs::create_dir_all(&imports_dir).unwrap();
+        let unrouted_clin = imports_dir.join("slide_mrn.scn");
+        std::fs::write(&unrouted_clin, b"CLINICAL-SCN").unwrap();
+        assert!(enforce_studio_vault_read(&pstash_caller, core.vault(), &unrouted_clin).is_err());
+        assert!(enforce_studio_vault_read(
+            &CallerIdentity::Studio("pixelogy".into()),
+            core.vault(),
+            &unrouted_clin
+        )
+        .is_ok());
+
         // Intended recipient consumes cleanly and gets sanitized SVG
         let (_, consumed_bytes) =
             handoff::consume_for_caller(core.vault(), &ho.handoff_id, Some("figsmith")).unwrap();

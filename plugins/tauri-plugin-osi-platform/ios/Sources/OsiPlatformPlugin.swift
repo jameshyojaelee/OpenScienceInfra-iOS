@@ -43,6 +43,7 @@ struct ClipboardArgs: Decodable {
   let plainText: String?
   let customUti: String?
   let customDataBase64: String?
+  let localOnly: Bool?
 }
 
 struct CaptureArgs: Decodable {
@@ -225,7 +226,7 @@ class OsiPlatformPlugin: Plugin {
       return invoke.reject(error.localizedDescription)
     }
     DispatchQueue.main.async {
-      self.clipboard.write(item: item)
+      self.clipboard.write(item: item, localOnly: args.localOnly ?? false)
       invoke.resolve(OkPayload(ok: true))
     }
   }

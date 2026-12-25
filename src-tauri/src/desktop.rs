@@ -531,6 +531,8 @@ fn bundled_studio_capability(slug: &str) -> serde_json::Value {
     let label = window_label_for(slug);
     let mut permissions: Vec<String> = vec![
         "core:default".to_owned(),
+        "core:event:allow-listen".to_owned(),
+        "core:event:allow-unlisten".to_owned(),
         "osi-platform:default".to_owned(),
     ];
     let has_plugin = match slug {
@@ -554,13 +556,21 @@ fn bundled_studio_capability(slug: &str) -> serde_json::Value {
 }
 
 fn ensure_private_profile_dir(path: &Path) -> Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(OsiError::new(
-                ErrorCode::PathTraversal,
-                "Studio profile directory must not be a symlink",
-            ));
+    // Reject symlinks on `~/.osi/profiles/<slug>`, `~/.osi/profiles`, and `~/.osi` before creating
+    // directories (bounded to 3 levels so OS root symlinks like macOS `/var -> /private/var` on
+    // TempDirs are unaffected).
+    let mut check = Some(path);
+    for _ in 0..3 {
+        let Some(cur) = check else { break };
+        if let Ok(meta) = fs::symlink_metadata(cur) {
+            if meta.file_type().is_symlink() {
+                return Err(OsiError::new(
+                    ErrorCode::PathTraversal,
+                    "Studio profile directory or ancestor must not be a symlink",
+                ));
+            }
         }
+        check = cur.parent();
     }
     fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -662,7 +672,22 @@ pub fn open_isolated_studio_window_with_options<R: Runtime>(
                 .parse()
                 .map_err(|_| OsiError::invalid("Invalid studio osiapp:// URL"))?;
             let init_script = studio_initialization_script(&policy);
-            let cap_value = policy.capability.to_tauri_capability();
+            let mut cap_value = policy.capability.to_tauri_capability();
+            if let Some(perms) = cap_value
+                .get_mut("permissions")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for base_perm in [
+                    "core:default",
+                    "core:event:allow-listen",
+                    "core:event:allow-unlisten",
+                    "osi-platform:default",
+                ] {
+                    if !perms.iter().any(|p| p.as_str() == Some(base_perm)) {
+                        perms.push(json!(base_perm));
+                    }
+                }
+            }
             (
                 policy.app_id,
                 policy.version,
@@ -797,7 +822,7 @@ pub fn open_isolated_studio_window_with_options<R: Runtime>(
             match classify_studio_navigation(&nav_app_id, target_bundled, url.as_str()) {
                 Navigation::Allow => true,
                 Navigation::HubRequest => {
-                    let kind = if url.as_str().contains("/return") {
+                    let kind = if url.path() == "/return" {
                         "return"
                     } else {
                         "open"

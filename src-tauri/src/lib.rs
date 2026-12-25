@@ -66,6 +66,42 @@ pub(crate) fn is_hub_caller(label: &str, url: &str) -> bool {
     is_hub_caller_with_latch(label, url, None)
 }
 
+pub(crate) const IOS_TRANSITION_LATCH: &str = "__transition__";
+pub(crate) const IOS_UNTRUSTED_LATCH: &str = "__untrusted__";
+
+/// Provisional `on_navigation` latch transition for iOS `"main"`:
+/// - Never clears an active studio latch to `None` before the Hub document finishes loading
+///   (defeating `location.href = "/index.html"; window.stop()` / HTTP 204 provisional-abort races).
+/// - Latches `Studio(slug)` immediately when leaving Hub (`None`), and enters a fail-closed
+///   `__transition__` sentinel on cross-studio navigations until `PageLoadEvent::Finished`.
+#[allow(dead_code)]
+pub(crate) fn next_ios_latch_on_navigation(
+    current_latch: Option<&str>,
+    target: &tauri_plugin_osi_platform::CallerIdentity,
+) -> Option<String> {
+    use tauri_plugin_osi_platform::CallerIdentity;
+    match target {
+        CallerIdentity::Hub => current_latch.map(str::to_owned),
+        CallerIdentity::Studio(slug) => match current_latch {
+            None => Some(slug.clone()),
+            Some(cur) if cur == slug => Some(slug.clone()),
+            Some(_) => Some(IOS_TRANSITION_LATCH.to_owned()),
+        },
+    }
+}
+
+/// Committed `PageLoadEvent::Finished` latch transition for iOS `"main"`:
+/// Only clears to `None` once the committed document URL is verified as `CallerIdentity::Hub`.
+#[allow(dead_code)]
+pub(crate) fn next_ios_latch_on_page_load_finished(committed_url: &str) -> Option<String> {
+    use tauri_plugin_osi_platform::{classify_caller_url, CallerIdentity};
+    match classify_caller_url(committed_url) {
+        Ok(CallerIdentity::Hub) => None,
+        Ok(CallerIdentity::Studio(slug)) => Some(slug),
+        Err(_) => Some(IOS_UNTRUSTED_LATCH.to_owned()),
+    }
+}
+
 pub(crate) fn drain_pending_open_files_for_caller<R: tauri::Runtime>(
     webview: &tauri::Webview<R>,
     pending: &PendingOpenFiles,
@@ -124,24 +160,49 @@ pub struct OpenFileEventPayload {
 }
 
 pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
-  if (window.__OSI_STRICT_OFFLINE_LOCKED__) return;
-  Object.defineProperty(window, "__OSI_STRICT_OFFLINE_LOCKED__", { value: true, configurable: false, writable: false });
-  try {
-    if (document && document.head && !document.querySelector('meta[data-osi-strict-offline="1"]')) {
+  var CSP_CONTENT = "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; form-action 'none'";
+  function ensureStrictOfflineCspMeta() {
+    try {
+      if (typeof document === "undefined" || !document) return false;
+      if (document.querySelector && document.querySelector('meta[data-osi-strict-offline="1"]')) return true;
+      var target = document.head || document.getElementsByTagName("head")[0] || null;
+      if (!target) return false;
       var m = document.createElement("meta");
       m.setAttribute("http-equiv", "Content-Security-Policy");
       m.setAttribute("data-osi-strict-offline", "1");
-      m.setAttribute("content", "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost");
-      document.head.insertBefore(m, document.head.firstChild);
+      m.setAttribute("content", CSP_CONTENT);
+      target.insertBefore(m, target.firstChild);
+      return true;
+    } catch (_) {
+      return false;
     }
-  } catch (_) {}
+  }
+  if (!ensureStrictOfflineCspMeta() && typeof document !== "undefined" && document) {
+    try {
+      document.addEventListener("DOMContentLoaded", ensureStrictOfflineCspMeta, { once: true });
+      window.addEventListener("load", ensureStrictOfflineCspMeta, { once: true });
+      if (typeof MutationObserver === "function") {
+        var obs = new MutationObserver(function () {
+          if (ensureStrictOfflineCspMeta()) {
+            try { obs.disconnect(); } catch (_) {}
+          }
+        });
+        obs.observe(document.documentElement || document, { childList: true, subtree: true });
+      }
+    } catch (_) {}
+  }
+  if (window.__OSI_STRICT_OFFLINE_LOCKED__) return;
+  Object.defineProperty(window, "__OSI_STRICT_OFFLINE_LOCKED__", { value: true, configurable: false, writable: false });
   function isAllowedOfflineUrl(raw) {
     try {
       var u = new URL(String(raw), window.location.href);
-      if (u.origin === window.location.origin) return true;
       var p = u.protocol.toLowerCase();
-      if (p === "ipc:" || p === "tauri:" || p === "osiapp:" || p === "bioimg:" || p === "figasset:" || p === "blob:" || p === "data:") return true;
       var h = u.hostname.toLowerCase();
+      if (p === "ws:" || p === "wss:") {
+        return h === "ipc.localhost" || h === "tauri.localhost";
+      }
+      if (u.origin === window.location.origin) return true;
+      if (p === "ipc:" || p === "tauri:" || p === "osiapp:" || p === "bioimg:" || p === "figasset:" || p === "blob:" || p === "data:") return true;
       if ((p === "http:" || p === "https:") && (h === "ipc.localhost" || h === "tauri.localhost" || h === "bioimg.localhost" || h === "figasset.localhost" || /^osiapp\.[a-z0-9-]+\.localhost$/.test(h))) return true;
       return false;
     } catch (_) {
@@ -161,15 +222,48 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
   }
   if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
     var origOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url) {
+    var lockedOpen = function (method, url) {
       if (!isAllowedOfflineUrl(url)) {
         throw new Error("Strict Offline Mode blocked external XMLHttpRequest");
       }
       return origOpen.apply(this, arguments);
     };
+    try { Object.defineProperty(XMLHttpRequest.prototype, "open", { value: lockedOpen, configurable: false, writable: false }); } catch (_) { XMLHttpRequest.prototype.open = lockedOpen; }
   }
-  if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-    navigator.sendBeacon = function () { return false; };
+  if (typeof navigator !== "undefined") {
+    var lockedBeacon = function () { return false; };
+    try {
+      if (typeof Navigator !== "undefined" && Navigator.prototype) {
+        Object.defineProperty(Navigator.prototype, "sendBeacon", { value: lockedBeacon, configurable: false, writable: false });
+      }
+    } catch (_) {}
+    try { Object.defineProperty(navigator, "sendBeacon", { value: lockedBeacon, configurable: false, writable: false }); } catch (_) {}
+  }
+  if (typeof window.WebSocket === "function") {
+    var OrigWebSocket = window.WebSocket;
+    var LockedWebSocket = function (url, protocols) {
+      if (!isAllowedOfflineUrl(url)) {
+        throw new DOMException("Strict Offline Mode blocked external WebSocket", "SecurityError");
+      }
+      return arguments.length > 1 ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
+    };
+    LockedWebSocket.prototype = OrigWebSocket.prototype;
+    LockedWebSocket.CONNECTING = OrigWebSocket.CONNECTING;
+    LockedWebSocket.OPEN = OrigWebSocket.OPEN;
+    LockedWebSocket.CLOSING = OrigWebSocket.CLOSING;
+    LockedWebSocket.CLOSED = OrigWebSocket.CLOSED;
+    try { Object.defineProperty(window, "WebSocket", { value: LockedWebSocket, configurable: false, writable: false }); } catch (_) { window.WebSocket = LockedWebSocket; }
+  }
+  if (typeof window.EventSource === "function") {
+    var OrigEventSource = window.EventSource;
+    var LockedEventSource = function (url, eventSourceInitDict) {
+      if (!isAllowedOfflineUrl(url)) {
+        throw new DOMException("Strict Offline Mode blocked external EventSource", "SecurityError");
+      }
+      return arguments.length > 1 ? new OrigEventSource(url, eventSourceInitDict) : new OrigEventSource(url);
+    };
+    LockedEventSource.prototype = OrigEventSource.prototype;
+    try { Object.defineProperty(window, "EventSource", { value: LockedEventSource, configurable: false, writable: false }); } catch (_) { window.EventSource = LockedEventSource; }
   }
 })();
 "##;
@@ -198,22 +292,40 @@ fn ios_host_init_script(strict_offline: bool) -> String {
     slug = segs[1].toLowerCase();
   }}
   if (slug !== "hub" && window.history) {{
-    var studioPrefix = "/studios/" + slug + "/";
+    var deriveTargetSlug = function (rawP) {{
+      if (typeof rawP !== "string" || rawP.indexOf("\\") !== -1) return "untrusted";
+      var dec = "";
+      try {{ dec = decodeURIComponent(rawP || "/"); }} catch (_) {{ return "untrusted"; }}
+      if (!dec || dec.indexOf("\\") !== -1 || /[\u0000-\u001f\u007f]/.test(dec)) return "untrusted";
+      var parts = dec.split("/").filter(Boolean);
+      if (parts.indexOf(".") !== -1 || parts.indexOf("..") !== -1) return "untrusted";
+      if (parts.length >= 2 && parts[0].toLowerCase() === "studios" && /^[a-z0-9][a-z0-9-]{{0,63}}$/i.test(parts[1]) && parts[1].toLowerCase() !== "hub") {{
+        return parts[1].toLowerCase();
+      }}
+      return "untrusted";
+    }};
     var guardHistory = function (orig) {{
       return function (state, title, url) {{
         if (url != null) {{
           var next = new URL(String(url), window.location.href);
-          if (next.origin !== window.location.origin || next.pathname.toLowerCase().indexOf(studioPrefix) !== 0) {{
+          if (slug === "untrusted" || next.origin !== window.location.origin || deriveTargetSlug(next.pathname) !== slug) {{
             throw new DOMException("Studio cannot rewrite URL outside its studio scope", "SecurityError");
           }}
         }}
         return orig.apply(this, arguments);
       }};
     }};
-    try {{
-      window.history.replaceState = guardHistory(window.history.replaceState);
-      window.history.pushState = guardHistory(window.history.pushState);
-    }} catch (_) {{}}
+    var proto = (typeof History !== "undefined" && History.prototype) ? History.prototype : null;
+    if (proto && typeof proto.replaceState === "function") {{
+      var lockedReplace = guardHistory(proto.replaceState);
+      try {{ Object.defineProperty(proto, "replaceState", {{ value: lockedReplace, configurable: false, writable: false }}); }} catch (_) {{}}
+      try {{ Object.defineProperty(window.history, "replaceState", {{ value: lockedReplace, configurable: false, writable: false }}); }} catch (_) {{}}
+    }}
+    if (proto && typeof proto.pushState === "function") {{
+      var lockedPush = guardHistory(proto.pushState);
+      try {{ Object.defineProperty(proto, "pushState", {{ value: lockedPush, configurable: false, writable: false }}); }} catch (_) {{}}
+      try {{ Object.defineProperty(window.history, "pushState", {{ value: lockedPush, configurable: false, writable: false }}); }} catch (_) {{}}
+    }}
   }}
   var params = new URLSearchParams(window.location.search || "");
   var isPad = /iPad/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -412,32 +524,53 @@ pub fn run() {
                 #[cfg(target_os = "ios")]
                 {
                     let app_for_nav = app.handle().clone();
-                    wb = wb.on_navigation(move |url| {
-                        use tauri_plugin_osi_platform::{
-                            classify_caller_url, CallerIdentity, OsiPlatformExt,
-                        };
-                        match classify_caller_url(url.as_str()) {
-                            Ok(CallerIdentity::Hub) => {
-                                app_for_nav
+                    let app_for_load = app.handle().clone();
+                    wb = wb
+                        .on_navigation(move |url| {
+                            use tauri_plugin_osi_platform::{classify_caller_url, OsiPlatformExt};
+                            match classify_caller_url(url.as_str()) {
+                                Ok(target) => {
+                                    let core = app_for_nav.osi_platform().core();
+                                    let cur = core.latched_main_studio();
+                                    let next =
+                                        next_ios_latch_on_navigation(cur.as_deref(), &target);
+                                    core.set_latched_main_studio(next);
+                                    true
+                                }
+                                Err(_) => false,
+                            }
+                        })
+                        .on_page_load(move |window, payload| {
+                            use tauri_plugin_osi_platform::OsiPlatformExt;
+                            if app_for_load.osi_platform().strict_offline() {
+                                let _ = window.eval(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+                            }
+                            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                                let committed = window
+                                    .url()
+                                    .map(|u| u.to_string())
+                                    .unwrap_or_else(|_| payload.url().to_string());
+                                let next = next_ios_latch_on_page_load_finished(&committed);
+                                app_for_load
                                     .osi_platform()
                                     .core()
-                                    .set_latched_main_studio(None);
-                                true
+                                    .set_latched_main_studio(next);
                             }
-                            Ok(CallerIdentity::Studio(slug)) => {
-                                app_for_nav
-                                    .osi_platform()
-                                    .core()
-                                    .set_latched_main_studio(Some(slug));
-                                true
-                            }
-                            Err(_) => false,
-                        }
-                    });
+                        });
                 }
                 #[cfg(not(target_os = "ios"))]
                 {
-                    wb = wb.on_navigation(|url| desktop::allow_main_window_navigation(url.as_str()));
+                    let app_for_load = app.handle().clone();
+                    wb = wb
+                        .on_navigation(|url| desktop::allow_main_window_navigation(url.as_str()))
+                        .on_page_load(move |window, _payload| {
+                            use tauri_plugin_osi::OsiExt;
+                            if app_for_load.osi().privacy_tier()
+                                == osi_core::privacy::PrivacyTier::StrictOffline
+                            {
+                                let _ = window.eval(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+                            }
+                        });
                 }
                 #[cfg(not(mobile))]
                 {
@@ -532,5 +665,76 @@ mod tests {
         assert!(generated_routing::CANONICAL_STUDIO_FOLDERS
             .iter()
             .any(|(slug, folder)| *slug == "cytocount" && *folder == "CellCounts"));
+    }
+
+    #[test]
+    fn ios_navigation_latch_defeats_provisional_abort_and_cross_studio_races() {
+        use tauri_plugin_osi_platform::{resolve_caller_identity, CallerIdentity};
+
+        // 1. Hub -> Studio("pstash") immediately latches "pstash".
+        let latch = next_ios_latch_on_navigation(None, &CallerIdentity::Studio("pstash".into()));
+        assert_eq!(latch.as_deref(), Some("pstash"));
+
+        // 2. Provisional navigation to Hub (`/index.html`) followed by `window.stop()` MUST keep
+        // `"pstash"` latched until `PageLoadEvent::Finished` actually commits the Hub URL!
+        let during_hub_provisional =
+            next_ios_latch_on_navigation(latch.as_deref(), &CallerIdentity::Hub);
+        assert_eq!(during_hub_provisional.as_deref(), Some("pstash"));
+        assert!(!is_hub_caller_with_latch(
+            "main",
+            "tauri://localhost/index.html",
+            during_hub_provisional.as_deref()
+        ));
+        assert_eq!(
+            resolve_caller_identity(
+                "main",
+                "tauri://localhost/index.html",
+                during_hub_provisional.as_deref()
+            )
+            .unwrap(),
+            CallerIdentity::Studio("pstash".into())
+        );
+
+        // 3. Provisional cross-studio navigation (`pstash` -> `pixelogy`) enters fail-closed
+        // `__transition__` sentinel so neither studio can impersonate the other via `window.stop()`.
+        let during_cross_studio = next_ios_latch_on_navigation(
+            latch.as_deref(),
+            &CallerIdentity::Studio("pixelogy".into()),
+        );
+        assert_eq!(during_cross_studio.as_deref(), Some(IOS_TRANSITION_LATCH));
+        assert!(resolve_caller_identity(
+            "main",
+            "tauri://localhost/studios/pixelogy/index.html",
+            during_cross_studio.as_deref()
+        )
+        .is_err());
+
+        // 4. Only `PageLoadEvent::Finished` on the committed URL clears or updates the latch.
+        assert_eq!(
+            next_ios_latch_on_page_load_finished("tauri://localhost/studios/pixelogy/index.html")
+                .as_deref(),
+            Some("pixelogy")
+        );
+        assert_eq!(
+            next_ios_latch_on_page_load_finished("tauri://localhost/index.html"),
+            None
+        );
+        assert_eq!(
+            next_ios_latch_on_page_load_finished("about:blank").as_deref(),
+            Some(IOS_UNTRUSTED_LATCH)
+        );
+    }
+
+    #[test]
+    fn strict_offline_egress_lock_covers_head_null_websocket_eventsource_and_form_action() {
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("DOMContentLoaded"));
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("MutationObserver"));
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("form-action 'none'"));
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("LockedWebSocket"));
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("LockedEventSource"));
+        assert!(
+            STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
+                .contains("Object.defineProperty(XMLHttpRequest.prototype, \"open\"")
+        );
     }
 }

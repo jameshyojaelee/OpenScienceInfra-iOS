@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -458,6 +458,16 @@ export function buildInitialFormState(schema: AutoUiSchemaSpec): Record<string, 
   return state;
 }
 
+const VALID_PLATE_WELL_RE = /^[A-H](?:[1-9]|1[0-2])$/;
+const VALID_PLATE_ROLES: ReadonlySet<string> = new Set(['Control', 'Sample', 'Standard', 'Blank']);
+const SAFE_CLI_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+function safeHexColor(candidate: unknown, fallback: string): string {
+  if (typeof candidate !== 'string') return fallback;
+  const trimmed = candidate.trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed) ? trimmed : fallback;
+}
+
 /**
  * Strict closed-schema validator (`additionalProperties: false`, required fields, types,
  * numeric bounds, enums, and spatial calibration invariants).
@@ -488,24 +498,83 @@ export function validateAutoUiPayload(
     const widget = resolveWidgetKind(key, prop);
 
     if (widget === 'plate-map') {
-      const map = (val ?? {}) as PlateMapValue;
-      const assignedCount = Object.keys(map).length;
-      if (isRequired && assignedCount === 0) {
+      if (val === undefined || val === null) {
+        if (isRequired) {
+          errors.push({ field: key, message: `${prop.title ?? key} requires at least one assigned well.` });
+        }
+        continue;
+      }
+      if (typeof val !== 'object' || Array.isArray(val)) {
+        errors.push({ field: key, message: `${prop.title ?? key} must be a 96-well plate map object.` });
+        continue;
+      }
+      const entries = Object.entries(val as Record<string, unknown>);
+      if (isRequired && entries.length === 0) {
         errors.push({ field: key, message: `${prop.title ?? key} requires at least one assigned well.` });
+      }
+      for (const [wellId, role] of entries) {
+        if (!VALID_PLATE_WELL_RE.test(wellId)) {
+          errors.push({ field: key, message: `Invalid 96-well coordinate "${wellId}" (expected A1–H12).` });
+          break;
+        }
+        if (typeof role !== 'string' || !VALID_PLATE_ROLES.has(role)) {
+          errors.push({
+            field: key,
+            message: `Invalid well role for ${wellId} (expected Control, Sample, Standard, or Blank).`,
+          });
+          break;
+        }
       }
       continue;
     }
 
     if (widget === 'image-roi-lanes') {
-      const roi = val as ImageRoiLanesValue | undefined;
-      if (!roi || !roi.calibration) {
+      if (val === undefined || val === null) {
         if (isRequired) {
           errors.push({ field: key, message: `${prop.title ?? key} is required.` });
         }
         continue;
       }
+      if (typeof val !== 'object' || Array.isArray(val)) {
+        errors.push({ field: key, message: `${prop.title ?? key} must be a lane ROI object.` });
+        continue;
+      }
+      const roi = val as ImageRoiLanesValue;
+      if (!roi.calibration || typeof roi.calibration !== 'object') {
+        errors.push({ field: key, message: `${prop.title ?? key} requires spatial calibration metadata.` });
+        continue;
+      }
       if (!Array.isArray(roi.lanes) || roi.lanes.length === 0) {
         errors.push({ field: key, message: 'Define at least one gel/blot lane ROI.' });
+      } else {
+        for (const lane of roi.lanes) {
+          const validCoords =
+            lane &&
+            typeof lane === 'object' &&
+            typeof lane.id === 'string' &&
+            lane.id.trim().length > 0 &&
+            typeof lane.label === 'string' &&
+            lane.label.trim().length > 0 &&
+            typeof lane.xStartPx === 'number' &&
+            typeof lane.xEndPx === 'number' &&
+            typeof lane.yStartPx === 'number' &&
+            typeof lane.yEndPx === 'number' &&
+            Number.isFinite(lane.xStartPx) &&
+            Number.isFinite(lane.xEndPx) &&
+            Number.isFinite(lane.yStartPx) &&
+            Number.isFinite(lane.yEndPx) &&
+            lane.xStartPx >= 0 &&
+            lane.yStartPx >= 0 &&
+            lane.xEndPx > lane.xStartPx &&
+            lane.yEndPx > lane.yStartPx;
+          if (!validCoords) {
+            errors.push({
+              field: key,
+              message: 'Each lane ROI requires non-empty id/label and finite pixel bounds (0 <= start < end).',
+            });
+            break;
+          }
+        }
       }
       if (!['measured', 'bound'].includes(roi.calibration.status)) {
         errors.push({
@@ -517,6 +586,7 @@ export function validateAutoUiPayload(
       if (
         roi.calibration.status === 'measured' &&
         (roi.calibration.um_per_px === null ||
+          typeof roi.calibration.um_per_px !== 'number' ||
           !Number.isFinite(roi.calibration.um_per_px) ||
           roi.calibration.um_per_px <= 0)
       ) {
@@ -529,6 +599,8 @@ export function validateAutoUiPayload(
         roi.calibration.status === 'bound' &&
         (roi.calibration.boundMinUmPerPx == null ||
           roi.calibration.boundMaxUmPerPx == null ||
+          typeof roi.calibration.boundMinUmPerPx !== 'number' ||
+          typeof roi.calibration.boundMaxUmPerPx !== 'number' ||
           !Number.isFinite(roi.calibration.boundMinUmPerPx) ||
           !Number.isFinite(roi.calibration.boundMaxUmPerPx) ||
           roi.calibration.boundMinUmPerPx <= 0 ||
@@ -543,6 +615,10 @@ export function validateAutoUiPayload(
     }
 
     if (prop.type === 'string') {
+      if (val !== undefined && val !== null && typeof val !== 'string') {
+        errors.push({ field: key, message: `${prop.title ?? key} must be a string.` });
+        continue;
+      }
       const str = typeof val === 'string' ? val.trim() : '';
       if (isRequired && str.length === 0) {
         errors.push({ field: key, message: `${prop.title ?? key} is required.` });
@@ -573,13 +649,17 @@ export function validateAutoUiPayload(
     }
 
     if (prop.type === 'number' || prop.type === 'integer') {
-      if (val === '' || val === null || val === undefined) {
+      if (val === '' || val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) {
         if (isRequired) {
           errors.push({ field: key, message: `${prop.title ?? key} is required.` });
         }
         continue;
       }
-      const num = typeof val === 'number' ? val : Number(val);
+      if (typeof val !== 'number' && typeof val !== 'string') {
+        errors.push({ field: key, message: `${prop.title ?? key} must be a finite number.` });
+        continue;
+      }
+      const num = typeof val === 'number' ? val : Number(val.trim());
       if (!Number.isFinite(num)) {
         errors.push({ field: key, message: `${prop.title ?? key} must be a finite number.` });
         continue;
@@ -597,19 +677,55 @@ export function validateAutoUiPayload(
     }
 
     if (prop.type === 'boolean') {
-      if (isRequired && typeof val !== 'boolean') {
+      if (val === undefined || val === null) {
+        if (isRequired) {
+          errors.push({ field: key, message: `${prop.title ?? key} must be a boolean.` });
+        }
+        continue;
+      }
+      if (typeof val !== 'boolean') {
         errors.push({ field: key, message: `${prop.title ?? key} must be a boolean.` });
       }
       continue;
     }
 
     if (prop.type === 'array') {
-      const list = Array.isArray(val) ? val.filter((v) => String(v).trim().length > 0) : [];
-      if (isRequired && list.length === 0) {
-        errors.push({ field: key, message: `${prop.title ?? key} requires at least one item.` });
+      if (val === undefined || val === null) {
+        if (isRequired) {
+          errors.push({ field: key, message: `${prop.title ?? key} requires at least one item.` });
+        }
+        continue;
       }
-      if (prop.items && prop.items.type !== 'string' && list.some((v) => !Number.isFinite(Number(v)))) {
-        errors.push({ field: key, message: `${prop.title ?? key} must contain only numbers.` });
+      if (!Array.isArray(val)) {
+        errors.push({ field: key, message: `${prop.title ?? key} must be an array.` });
+        continue;
+      }
+      const nonBlank = val.filter((v) => !(typeof v === 'string' && v.trim().length === 0));
+      if (isRequired && nonBlank.length === 0) {
+        errors.push({ field: key, message: `${prop.title ?? key} requires at least one item.` });
+        continue;
+      }
+      if (prop.items?.type === 'string') {
+        if (
+          nonBlank.some(
+            (v) => (typeof v !== 'string' && typeof v !== 'number') || String(v).trim().length === 0,
+          )
+        ) {
+          errors.push({ field: key, message: `${prop.title ?? key} must contain non-empty strings.` });
+        }
+      } else if (prop.items && (prop.items.type === 'number' || prop.items.type === 'integer')) {
+        const parsedNums = nonBlank.map((v) =>
+          typeof v === 'number'
+            ? v
+            : typeof v === 'string' && v.trim() !== ''
+              ? Number(v.trim())
+              : Number.NaN,
+        );
+        if (parsedNums.some((n) => !Number.isFinite(n))) {
+          errors.push({ field: key, message: `${prop.title ?? key} must contain only numbers.` });
+        } else if (prop.items.type === 'integer' && parsedNums.some((n) => !Number.isInteger(n))) {
+          errors.push({ field: key, message: `${prop.title ?? key} must contain only integers.` });
+        }
       }
     }
   }
@@ -633,10 +749,15 @@ export function buildAutoUiArgs(
       const text = String(val).trim();
       if (text) args[key] = text;
     } else if (prop.type === 'number' || prop.type === 'integer') {
-      args[key] = Number(val);
+      if (typeof val === 'string' && val.trim() === '') continue;
+      args[key] = typeof val === 'number' ? val : Number(String(val).trim());
     } else if (prop.type === 'array') {
-      const list = (Array.isArray(val) ? val : []).map((v) => String(v).trim()).filter(Boolean);
-      if (list.length > 0) args[key] = prop.items?.type === 'string' ? list : list.map(Number);
+      const list = (Array.isArray(val) ? val : [])
+        .filter((v) => !(typeof v === 'string' && v.trim() === ''))
+        .map((v) => (typeof v === 'string' ? v.trim() : v));
+      if (list.length > 0) {
+        args[key] = prop.items?.type === 'string' ? list.map(String) : list.map((v) => Number(v));
+      }
     } else {
       args[key] = val;
     }
@@ -653,6 +774,12 @@ export function buildAutoUiCliCommand(
   capability: Pick<AutoUiCapabilitySpec, 'tool' | 'effect'>,
   args: Record<string, unknown>,
 ): string {
+  if (!SAFE_CLI_IDENTIFIER_RE.test(packId)) {
+    throw new Error(`Unsafe packId for CLI command: ${JSON.stringify(packId)}`);
+  }
+  if (!SAFE_CLI_IDENTIFIER_RE.test(capability.tool)) {
+    throw new Error(`Unsafe tool identifier for CLI command: ${JSON.stringify(capability.tool)}`);
+  }
   // Tools that write or send data go through the CLI's two-step `act`.
   const verb = capability.effect === 'read' || capability.effect === 'compute' ? 'run' : 'act';
   return `openscienceinfra ${verb} ${packId} ${capability.tool} --args ${shellQuote(JSON.stringify(args))}`;
@@ -955,8 +1082,10 @@ function ImageRoiLanesWidget({
         aria-label="Gel lane ROI bounds preview"
       >
         {lanes.map((lane, idx) => {
-          const x = Math.min(320, Math.max(4, lane.xStartPx * 0.8));
-          const w = Math.max(18, (lane.xEndPx - lane.xStartPx) * 0.8);
+          const safeXStart = Number.isFinite(lane.xStartPx) ? lane.xStartPx : 0;
+          const safeXEnd = Number.isFinite(lane.xEndPx) ? lane.xEndPx : safeXStart + 30;
+          const x = Math.min(320, Math.max(4, safeXStart * 0.8));
+          const w = Math.max(18, Math.min(340 - x, (safeXEnd - safeXStart) * 0.8));
           const color =
             idx === 0
               ? OKABE_ITO_PALETTE.control
@@ -1229,6 +1358,25 @@ export function AutoUiRenderer({
     setRunError(null);
   };
 
+  // Sync externally controlled `packId` / `initialCapabilityId` prop changes cleanly.
+  const prevPropsRef = useRef({ packId, initialCapabilityId });
+  useEffect(() => {
+    const prev = prevPropsRef.current;
+    if (prev.packId === packId && prev.initialCapabilityId === initialCapabilityId) return;
+    prevPropsRef.current = { packId, initialCapabilityId };
+    const nextPack = (packId ? packs.find((p) => p.id === packId) : undefined) ?? packs[0];
+    if (!nextPack) return;
+    const nextCap =
+      (initialCapabilityId
+        ? nextPack.capabilities.find((c) => c.id === initialCapabilityId)
+        : undefined) ?? nextPack.capabilities[0];
+    if (!nextCap) return;
+    setSelectedPackId(nextPack.id);
+    setSelectedCapabilityId(nextCap.id);
+    setFormState(buildInitialFormState(nextCap.inputSchema));
+    clearOutcome();
+  }, [packId, initialCapabilityId, packs]);
+
   const switchPack = (nextPackId: string) => {
     const nextPack = packs.find((p) => p.id === nextPackId) ?? packs[0];
     const firstCap = nextPack.capabilities[0];
@@ -1258,10 +1406,14 @@ export function AutoUiRenderer({
 
     const args = buildAutoUiArgs(activeCapability.inputSchema, formState);
     if (!onExecute) {
-      setValidated({
-        argsJson: JSON.stringify(args, null, 2),
-        command: buildAutoUiCliCommand(activePack.id, activeCapability, args),
-      });
+      try {
+        setValidated({
+          argsJson: JSON.stringify(args, null, 2),
+          command: buildAutoUiCliCommand(activePack.id, activeCapability, args),
+        });
+      } catch (error) {
+        setRunError(error instanceof Error ? error.message : String(error));
+      }
       return;
     }
 
@@ -1282,7 +1434,10 @@ export function AutoUiRenderer({
 
   const maxFigureValue = useMemo(() => {
     if (!result || result.figure.series.length === 0) return 1;
-    return Math.max(...result.figure.series.map((s) => Math.abs(s.value)), 1);
+    const finiteAbs = result.figure.series
+      .map((s) => Math.abs(s.value))
+      .filter((v) => Number.isFinite(v));
+    return finiteAbs.length > 0 ? Math.max(...finiteAbs, 1) : 1;
   }, [result]);
 
   return (
@@ -1625,9 +1780,11 @@ export function AutoUiRenderer({
               >
                 {result.figure.series.map((item, idx) => {
                   const y = 18 + idx * 34;
-                  const barW = Math.max(8, (Math.abs(item.value) / maxFigureValue) * 230);
+                  const safeVal = Number.isFinite(item.value) ? Math.abs(item.value) : 0;
+                  const barW = Math.max(8, Math.min(230, (safeVal / maxFigureValue) * 230));
+                  const barColor = safeHexColor(item.color, OKABE_ITO_PALETTE.blue);
                   return (
-                    <g key={item.label}>
+                    <g key={`${item.label}:${idx}`}>
                       <text x={12} y={y + 15} fill="#eef1f6" fontSize={11} fontFamily="sans-serif">
                         {item.label}
                       </text>
@@ -1637,7 +1794,7 @@ export function AutoUiRenderer({
                         width={barW}
                         height={18}
                         rx={4}
-                        fill={item.color}
+                        fill={barColor}
                       />
                       <text
                         x={128 + barW}
@@ -1646,7 +1803,7 @@ export function AutoUiRenderer({
                         fontSize={10.5}
                         fontFamily="monospace"
                       >
-                        {item.value} {item.unit ?? ''}
+                        {Number.isFinite(item.value) ? item.value : 'N/A'} {item.unit ?? ''}
                       </text>
                     </g>
                   );
@@ -1665,7 +1822,7 @@ export function AutoUiRenderer({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-white">
-                        <Grid3X3 className="h-3.5 w-3.5" style={{ color: item.color }} aria-hidden="true" />
+                        <Grid3X3 className="h-3.5 w-3.5" style={{ color: safeHexColor(item.color, OKABE_ITO_PALETTE.blue) }} aria-hidden="true" />
                         {item.label}
                       </span>
                       <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-subtle uppercase">

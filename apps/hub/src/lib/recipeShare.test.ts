@@ -15,12 +15,14 @@ import {
   acceptBlocker,
   applyReview,
   buildReviewRecordV1,
+  canonicalJson,
   chainLedgerEvents,
   confirmDesign,
   createRunFromDrop,
   inspectDroppedFiles,
   isBlinded,
   metricText,
+  needsScale,
   sampleLabel,
   sha256Hex,
   verifyLedgerChain,
@@ -522,5 +524,78 @@ describe('chat round trip', () => {
     expect(parseAiSuggestion('Looks fine to me', flow)).toEqual({ kind: 'note', reason: 'Looks fine to me' });
     expect(parseAiSuggestion(buildChatSummary(flow), flow).kind).toBe('change_settings');
     expect(() => parseAiSuggestion('  ', flow)).toThrow(/Paste/);
+  });
+});
+
+describe('Loop 10 security & provenance hardening in recipeShare / runs', () => {
+  it('confines hostile host paths in parseOsiPullManifest and blocks host-escaped rawFiles in buildSharePackage', () => {
+    const pulled = parseOsiPullManifest(
+      JSON.stringify({
+        schema: 'osi.contact-sheet/1',
+        runId: 'run_confine_1',
+        studioSlug: 'flowcyto',
+        items: [
+          { sampleId: 'S01', path: '/Users/alice/.ssh/id_rsa' },
+          { sampleId: 'S02', path: '../../../etc/passwd', fileName: '.hidden_secret' },
+          { sampleId: 'S03', path: 'Cytometry/tube_03.fcs', fileName: 'tube_03.fcs' },
+        ],
+      }),
+    );
+    expect(pulled.items[0]!.path).toBe('Raw/run_confine_1/S01');
+    expect(pulled.items[0]!.fileName).toBe('S01');
+    expect(pulled.items[1]!.path).toBe('Raw/run_confine_1/hidden_secret');
+    expect(pulled.items[2]!.path).toBe('Cytometry/tube_03.fcs');
+
+    const escapedRun = {
+      ...flow,
+      items: flow.items.map((it, idx) => (idx === 0 ? { ...it, path: '/etc/passwd' } : it)),
+    };
+    expect(() => buildSharePackage(escapedRun, 'colleague_hub', { includeRawData: true })).toThrow(/outside the Vault/);
+
+    // Unblinded strict_offline run still hides original filenames in README.md
+    const strictUnblinded = { ...viability, privacyTier: 'strict_offline' as const };
+    const pkg = buildSharePackage(strictUnblinded, 'colleague_hub');
+    expect(pkg.files['README.md']).toContain('Original file names are hidden');
+    expect(pkg.files['README.md']).not.toContain(strictUnblinded.items[0]!.fileName);
+  });
+
+  it('verifies CLI ledger hash chains that signed status="ok" and detects scale units accurately', () => {
+    const baseEvent = {
+      seq: 1,
+      timestampIso: '2026-12-25T00:00:00.000Z',
+      stepId: 'qc_step',
+      op: 'flowcyto.qc/1',
+      engine: 'flowcyto',
+      engineVersion: '0.1.13',
+      status: 'ok',
+      studyState: 'EXPLORATORY',
+      description: 'CLI QC ran',
+      params: {},
+      inputs: { filePath: 'inputs.files' },
+      outputs: { table: 'osi.table/1' },
+      prevHash: '0'.repeat(64),
+    };
+    const cliEntryHash = sha256Hex(canonicalJson(baseEvent));
+    const cliPulled = parseOsiPullManifest(
+      JSON.stringify({
+        schema: 'osi.contact-sheet/1',
+        runId: 'run_cli_chain',
+        studioSlug: 'flowcyto',
+        items: [{ sampleId: 'S01', fileName: 'a.fcs' }],
+        ledgerEvents: [{ ...baseEvent, entryHash: cliEntryHash }],
+      }),
+    );
+    expect(cliPulled.ledgerEvents[0]!.status).toBe('executed');
+    expect(verifyLedgerChain(cliPulled.ledgerEvents)).toEqual({
+      status: 'verified',
+      headHash: cliEntryHash,
+    });
+
+    expect(needsScale(' µm ')).toBe(true);
+    expect(needsScale('µm/s')).toBe(true);
+    expect(needsScale('UM²')).toBe(true);
+    expect(needsScale('cm')).toBe(true);
+    expect(needsScale('spectrum')).toBe(false);
+    expect(needsScale('events')).toBe(false);
   });
 });

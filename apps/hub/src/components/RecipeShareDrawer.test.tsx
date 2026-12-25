@@ -129,4 +129,34 @@ describe('RecipeShareDrawer', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(props.onClose).toHaveBeenCalledOnce();
   });
+
+  it('rejects >10 MB pull files before reading text and blocks export/copy when ledger chain is broken', async () => {
+    const tampered = {
+      ...flow,
+      ledgerEvents: flow.ledgerEvents.map((e, i) => (i === 0 ? { ...e, entryHash: 'f'.repeat(64) } : e)),
+    };
+    setup(tampered, { onSavePackage: vi.fn() });
+    expect((screen.getByTestId('copy-methods') as HTMLButtonElement).disabled).toBe(true);
+
+    await click('drawer-tab-recipe');
+    expect((screen.getByTestId('copy-yaml') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('copy-cli') as HTMLButtonElement).disabled).toBe(true);
+
+    await click('drawer-tab-share');
+    expect((screen.getByTestId('save-package') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('copy-package') as HTMLButtonElement).disabled).toBe(true);
+
+    await click('drawer-tab-pull');
+    const textSpy = vi.fn(async () => '{}');
+    const hugeFile = {
+      name: 'huge.json',
+      size: 11 * 1024 * 1024,
+      text: textSpy,
+    } as unknown as File;
+    await act(async () => {
+      fireEvent.drop(screen.getByTestId('pull-json'), { dataTransfer: { files: [hugeFile] } });
+    });
+    expect(textSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('10 MB max');
+  });
 });

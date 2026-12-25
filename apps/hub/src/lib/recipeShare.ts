@@ -56,15 +56,32 @@ function recipeSteps(run: HubRun): RecipeStep[] {
     byId.set(event.stepId, { event, runs: (byId.get(event.stepId)?.runs ?? 0) + 1, after: [] });
   }
   if (byId.size === 0) throw new Error('No analysis has run yet, so there is no recipe.');
+  const engineVersions = new Map<string, string>();
   for (const [id, step] of byId) {
     const { event } = step;
     const ports = [...Object.keys(event.inputs), ...Object.keys(event.outputs)];
-    if (!STEP_ID.test(id) || id === 'inputs' || id === 'samples' || !OP.test(event.op) || !ports.every((p) => PORT.test(p))) {
+    if (
+      !STEP_ID.test(id) ||
+      id === 'inputs' ||
+      id === 'samples' ||
+      !STEP_ID.test(event.engine) ||
+      !OP.test(event.op) ||
+      !ports.every((p) => PORT.test(p))
+    ) {
       throw new Error(`Step ${JSON.stringify(id)} cannot be written to a recipe.`);
     }
     if (!SEMVER.test(event.engineVersion)) throw new Error(`Step ${id} has no usable engine version.`);
+    const existingVersion = engineVersions.get(event.engine);
+    if (existingVersion !== undefined && existingVersion !== event.engineVersion) {
+      throw new Error(`Engine ${event.engine} has conflicting versions (${existingVersion} vs ${event.engineVersion}).`);
+    }
+    engineVersions.set(event.engine, event.engineVersion);
     for (const ref of Object.values(event.inputs)) {
-      const [source = '', port = ''] = ref.split('.');
+      const refParts = ref.split('.');
+      if (refParts.length !== 2) {
+        throw new Error(`Step ${id} uses invalid input reference ${ref}.`);
+      }
+      const [source = '', port = ''] = refParts;
       if (source === 'inputs' && PORT.test(port)) continue;
       if (!byId.has(source) || !Object.hasOwn(byId.get(source)!.event.outputs, port)) {
         throw new Error(`Step ${id} uses ${ref}, which never ran.`);
@@ -255,10 +272,37 @@ export interface SharePackage {
   warnings: string[];
 }
 
+const SAFE_PACKAGE_EXT_RE = /^[a-z0-9]{1,16}(?:\.[a-z0-9]{1,16})?$/i;
+
+/** Strict Vault-relative path check: blocks `/abs`, `C:\`, `..`, `\`, URI schemes, control chars, and hidden `.` segments. */
+export function isSafeVaultRelativePath(candidate: string): boolean {
+  if (!candidate || candidate.length > 1024) return false;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\]/.test(candidate)) {
+    return false;
+  }
+  if (candidate.startsWith('/') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(candidate)) {
+    return false;
+  }
+  const parts = candidate.split('/');
+  if (parts.length === 0) return false;
+  return parts.every(
+    (seg) =>
+      seg.length > 0 &&
+      seg.length <= 255 &&
+      seg !== '.' &&
+      seg !== '..' &&
+      !seg.startsWith('.') &&
+      seg.trim() === seg,
+  );
+}
+
 /** Opaque name: a file name can hold a patient ID or give away the condition. */
 function packagePath(run: HubRun, item: RunSampleItem): string {
+  if (!isValidId(item.sampleId)) throw new Error('Sample ID is not safe for package export.');
   const candidates = extensionCandidates(item.fileName);
-  const extension = candidates[candidates.length - 1];
+  const rawExt = candidates[candidates.length - 1];
+  const extension = rawExt && SAFE_PACKAGE_EXT_RE.test(rawExt) ? rawExt.toLowerCase() : undefined;
   return `Raw/${run.runId}/${item.sampleId}${extension ? `.${extension}` : ''}`;
 }
 
@@ -388,9 +432,18 @@ export function buildSharePackage(run: HubRun, audience: ShareAudience, options:
     files['compiled/run.sh'] =
       `#!/usr/bin/env bash\n${bashHeader(run)}cd -P "$(dirname "$0")/.."\n${bashGuard(yaml)}${steps.join('')}`;
   }
-  const showNames = !blinded && !clinical;
+  const showNames = !blinded && !clinical && run.privacyTier !== 'strict_offline';
+  // eslint-disable-next-line no-control-regex
+  const safeReadmeTitle = (run.title || run.runId).replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim() || run.runId;
+  if (includesRawData) {
+    for (const item of run.items) {
+      if (!isSafeVaultRelativePath(item.path)) {
+        throw new Error(`Raw file path for ${item.sampleId} is outside the Vault and cannot be packaged.`);
+      }
+    }
+  }
   files['README.md'] = [
-    `# ${run.title}`,
+    `# ${safeReadmeTitle}`,
     '',
     ...AUDIENCE_STEPS[audience].map((step, i) => `${i + 1}. ${step}`),
     '',
@@ -420,6 +473,10 @@ export function buildSharePackage(run: HubRun, audience: ShareAudience, options:
 
 /** Uncompressed ZIP of the package's text files. `.sh` files are marked executable. */
 export function zipTextFiles(files: Readonly<Record<string, string>>): Uint8Array<ArrayBuffer> {
+  const entries = Object.entries(files);
+  if (entries.length > 0xffff) {
+    throw new Error('Too many files for standard ZIP archive (65535 max).');
+  }
   const encoder = new TextEncoder();
   const u16 = (n: number) => [n & 255, (n >>> 8) & 255];
   const u32 = (n: number) => [...u16(n & 0xffff), ...u16(n >>> 16)];
@@ -434,9 +491,11 @@ export function zipTextFiles(files: Readonly<Record<string, string>>): Uint8Arra
   const chunks: Uint8Array[] = [];
   const directory: Uint8Array[] = [];
   let offset = 0;
-  const entries = Object.entries(files);
   for (const [path, text] of entries) {
     const name = encoder.encode(path);
+    if (name.length > 0xffff) {
+      throw new Error(`ZIP entry path is too long: ${path}`);
+    }
     const data = encoder.encode(text);
     // UTF-8 names, stored, fixed date 2026-01-01.
     const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x5c21), ...u32(crc32(data)), ...u32(data.length), ...u32(data.length), ...u16(name.length), ...u16(0)];
@@ -463,7 +522,11 @@ const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null 
 const text = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
 const rows = (v: unknown): Json[] => (Array.isArray(v) ? v.filter(isObject) : []);
 
-const MAX_PULL_CHARS = 64 * 1024 * 1024;
+const MAX_PULL_CHARS = 10 * 1024 * 1024;
+const MAX_PULL_ITEMS = 10_000;
+const MAX_PULL_METRICS_PER_ITEM = 256;
+const MAX_PULL_FLAGS_PER_ITEM = 128;
+const MAX_PULL_LEDGER_EVENTS = 10_000;
 /** Raster data only. A remote URL would tell its server that the run was opened. */
 const SAFE_THUMBNAIL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 
@@ -471,7 +534,15 @@ function pulledParams(value: unknown): Record<string, ParamValue> {
   const out: Record<string, ParamValue> = {};
   if (!isObject(value)) return out;
   for (const [key, v] of Object.entries(value)) {
-    if (PORT.test(key) && key !== '__proto__' && ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'string')) out[key] = v;
+    if (
+      PORT.test(key) &&
+      key !== '__proto__' &&
+      key !== 'constructor' &&
+      key !== 'prototype' &&
+      ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'string')
+    ) {
+      out[key] = v;
+    }
   }
   return out;
 }
@@ -490,6 +561,24 @@ function isPulledImage(names: readonly string[], fromImagingStudio: boolean): bo
   return fromImagingStudio && !inspectDroppedFiles(names.map((name) => ({ name }))).files.some((f) => NOT_AN_IMAGE.includes(f.kind));
 }
 
+function sanitizePulledFileName(raw: string, fallback: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\\/]+/g, '_')
+    .trim()
+    .replace(/^\.+/, '')
+    .trim();
+  if (!cleaned || /^[._]+$/.test(cleaned)) return fallback;
+  return cleaned.slice(0, 180);
+}
+
+function pathContainsHiddenOrTraversalSegment(rawPath: string): boolean {
+  return rawPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .some((seg) => seg === '..' || (seg.length > 1 && seg.startsWith('.')));
+}
+
 function pulledItem(raw: Json, index: number, runId: string, fromImagingStudio: boolean): RunSampleItem {
   const fallbackId = `S${String(index + 1).padStart(2, '0')}`;
   const sampleId = raw.sampleId === undefined ? fallbackId : raw.sampleId;
@@ -502,12 +591,30 @@ function pulledItem(raw: Json, index: number, runId: string, fromImagingStudio: 
     throw new Error(`Item ${index + 1} has an invalid artifactId.`);
   }
   const source = isObject(raw.source) ? raw.source : {};
-  const path = text(raw.path) || text(raw.localCopy) || text(source.path) || text(raw.fileName) || text(raw.name) || sampleId;
-  const fileName = text(raw.fileName) || text(raw.name) || (path.split(/[\\/]/).pop() ?? sampleId);
+  const rawCandidatePath = text(raw.path) || text(raw.localCopy) || text(source.path);
+  const explicitName = text(raw.fileName) || text(raw.name);
+  const derivedBase =
+    !explicitName && rawCandidatePath && !pathContainsHiddenOrTraversalSegment(rawCandidatePath)
+      ? (rawCandidatePath.replace(/\\/g, '/').split('/').pop() ?? '')
+      : '';
+  const fileName = sanitizePulledFileName(explicitName || derivedBase, sampleId);
+  // Strictly confine `item.path` inside Vault-relative paths (rejecting `/etc/passwd`, `~/.ssh/id_rsa`, `../`, `C:\`).
+  const path =
+    rawCandidatePath && isSafeVaultRelativePath(rawCandidatePath)
+      ? rawCandidatePath
+      : `Raw/${runId}/${fileName}`;
   const scale = isObject(raw.calibration) ? raw.calibration : null;
   const calibration =
     scale || isPulledImage([fileName, path], fromImagingStudio) ? resolveCalibration(scale?.status, scale?.umPerPx) : null;
-  const metrics = rows(raw.metrics).map((m): SampleMetric => ({
+  const rawMetrics = rows(raw.metrics);
+  if (rawMetrics.length > MAX_PULL_METRICS_PER_ITEM) {
+    throw new Error(`Item ${index + 1} exceeds the maximum metric count (${MAX_PULL_METRICS_PER_ITEM}).`);
+  }
+  const rawFlags = rows(raw.flags);
+  if (rawFlags.length > MAX_PULL_FLAGS_PER_ITEM) {
+    throw new Error(`Item ${index + 1} exceeds the maximum QC flag count (${MAX_PULL_FLAGS_PER_ITEM}).`);
+  }
+  const metrics = rawMetrics.map((m): SampleMetric => ({
     key: text(m.key, 'value'),
     label: text(m.label) || text(m.key, 'Value'),
     value: typeof m.value === 'number' && Number.isFinite(m.value) ? m.value : null,
@@ -517,17 +624,18 @@ function pulledItem(raw: Json, index: number, runId: string, fromImagingStudio: 
   }));
   const thumbnail = text(raw.thumbnailDataUrl);
   const clinical = [fileName, path].some((name) => extensionCandidates(name).some((e) => CLINICAL_EXTENSIONS.includes(e)));
+  const normSha = text(raw.sha256).trim().toLowerCase();
   return {
     sampleId,
     artifactId,
     fileName,
     path,
-    sizeBytes: typeof raw.sizeBytes === 'number' && raw.sizeBytes >= 0 ? raw.sizeBytes : 0,
-    sha256: /^[0-9a-f]{64}$/.test(text(raw.sha256)) ? text(raw.sha256) : null,
+    sizeBytes: typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes) && raw.sizeBytes >= 0 ? raw.sizeBytes : 0,
+    sha256: /^[0-9a-f]{64}$/.test(normSha) ? normSha : null,
     clinical,
     calibration,
     metrics,
-    flags: rows(raw.flags).map((f) => makeFlag(text(f.code, 'unknown_flag'), text(f.message), f.category)),
+    flags: rawFlags.map((f) => makeFlag(text(f.code, 'unknown_flag'), text(f.message), f.category)),
     params: pulledParams(raw.params),
     manualOverride: raw.manualOverride === true,
     // Decisions are made here, by a person. A file cannot accept or exclude a sample.
@@ -559,30 +667,44 @@ function pulledDesign(value: unknown): DesignSchemaV1 | null {
 function pulledEvents(value: unknown): LedgerEvent[] {
   const states = ['EXPLORATORY', 'LOCKED', 'UNBLINDED'] as const;
   const strings = (v: unknown) =>
-    Object.fromEntries(Object.entries(isObject(v) ? v : {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
-  return rows(value).map((e, i) => ({
-    seq: typeof e.seq === 'number' ? e.seq : i + 1,
-    timestampIso: text(e.timestampIso),
-    stepId: text(e.stepId),
-    op: text(e.op),
-    engine: text(e.engine),
-    engineVersion: text(e.engineVersion),
+    Object.fromEntries(
+      Object.entries(isObject(v) ? v : {}).filter(
+        (e): e is [string, string] =>
+          e[0] !== '__proto__' && e[0] !== 'constructor' && e[0] !== 'prototype' && typeof e[1] === 'string',
+      ),
+    );
+  const eventRows = rows(value);
+  if (eventRows.length > MAX_PULL_LEDGER_EVENTS) {
+    throw new Error(`Manifest exceeds maximum ledger event count (${MAX_PULL_LEDGER_EVENTS}).`);
+  }
+  return eventRows.map((e, i) => {
+    const rawStatusStr = typeof e.status === 'string' ? e.status : undefined;
     // The CLI ledger says ok / flagged / refused / error. Anything unclear did not run.
-    status:
-      e.status === 'executed' || e.status === 'ok' || e.status === 'flagged'
+    const normalizedStatus: LedgerEvent['status'] =
+      rawStatusStr === 'executed' || rawStatusStr === 'ok' || rawStatusStr === 'flagged'
         ? 'executed'
-        : e.status === 'refused'
+        : rawStatusStr === 'refused'
           ? 'refused'
-          : 'failed',
-    studyState: states.find((s) => s === e.studyState) ?? 'EXPLORATORY',
-    description: text(e.description) || `${text(e.op, 'A step')} was run`,
-    params: isObject(e.params) ? e.params : {},
-    inputs: strings(e.inputs),
-    outputs: strings(e.outputs),
-    ...(typeof e.foreach === 'string' ? { foreach: e.foreach } : {}),
-    ...(typeof e.prevHash === 'string' ? { prevHash: e.prevHash } : {}),
-    ...(typeof e.entryHash === 'string' ? { entryHash: e.entryHash } : {}),
-  }));
+          : 'failed';
+    return {
+      seq: typeof e.seq === 'number' ? e.seq : i + 1,
+      timestampIso: text(e.timestampIso),
+      stepId: text(e.stepId),
+      op: text(e.op),
+      engine: text(e.engine),
+      engineVersion: text(e.engineVersion),
+      status: normalizedStatus,
+      ...(rawStatusStr !== undefined && rawStatusStr !== normalizedStatus ? { rawStatus: rawStatusStr } : {}),
+      studyState: states.find((s) => s === e.studyState) ?? 'EXPLORATORY',
+      description: text(e.description) || `${text(e.op, 'A step')} was run`,
+      params: isObject(e.params) ? e.params : {},
+      inputs: strings(e.inputs),
+      outputs: strings(e.outputs),
+      ...(typeof e.foreach === 'string' ? { foreach: e.foreach } : {}),
+      ...(typeof e.prevHash === 'string' ? { prevHash: e.prevHash } : {}),
+      ...(typeof e.entryHash === 'string' ? { entryHash: e.entryHash } : {}),
+    };
+  });
 }
 
 /**
@@ -604,6 +726,9 @@ export function parseOsiPullManifest(jsonText: string): HubRun {
   // The CLI writes `refs`; the Hub's batch import writes `files`.
   const list = rows(schemaId === 'osi.contact-sheet/1' ? doc.items : (doc.refs ?? doc.files));
   if (list.length === 0) throw new Error('This file lists no samples.');
+  if (list.length > MAX_PULL_ITEMS) {
+    throw new Error(`This manifest lists too many samples (${MAX_PULL_ITEMS} max).`);
+  }
 
   const runId = STEP_ID.test(text(doc.runId)) ? text(doc.runId) : `run_pulled_${sha256Hex(jsonText).slice(0, 12)}`;
   const firstName = text(list[0]!.fileName) || text(list[0]!.name) || text(list[0]!.path);

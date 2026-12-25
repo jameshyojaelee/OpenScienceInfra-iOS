@@ -87,6 +87,8 @@ pub struct MultiUtiClipboardPayload {
     pub custom_uti: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_data_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

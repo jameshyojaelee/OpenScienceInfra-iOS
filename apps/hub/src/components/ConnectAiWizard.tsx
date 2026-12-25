@@ -42,10 +42,30 @@ export function configPreview(target: ConnectTarget, privacyTier: PrivacyTier): 
   return JSON.stringify({ mcpServers: { openscienceinfra: { command: 'openscienceinfra', args, env } } }, null, 2);
 }
 
-/** All eight tools listed by a server that really answered, with clean output. */
+/** Only HTTPS download links without embedded credentials are permitted for `.mcpb` bundles. */
+export function sanitizeMcpbUrl(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !parsed.hostname) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+/** Exact eight tools listed by a server that really answered, with zero extra/rogue tools and clean output. */
 export function isHandshakeProven(report: ConnectReport | null): boolean {
   const h = report?.handshake;
-  return !!report?.ok && !!h?.executed && h.verified && h.strayStdoutCount === 0 && META_MCP_TOOLS.every((t) => h.toolNames.includes(t));
+  if (!report?.ok || !h?.executed || !h.verified || h.strayStdoutCount !== 0) return false;
+  if (!Array.isArray(h.toolNames)) return false;
+  if (h.toolsCount !== META_MCP_TOOLS.length || h.toolNames.length !== META_MCP_TOOLS.length) return false;
+  if (new Set(h.toolNames).size !== META_MCP_TOOLS.length) return false;
+  return META_MCP_TOOLS.every((t) => h.toolNames.includes(t));
 }
 
 export interface ConnectAiWizardProps {
@@ -118,14 +138,29 @@ function HandshakeProof({ report }: { report: ConnectReport | null }) {
   );
 }
 
-function BrowserChat({ run, onReviewSuggestion }: Pick<ConnectAiWizardProps, 'run' | 'onReviewSuggestion'>) {
+function BrowserChat({
+  run,
+  strictOfflineLocked,
+  onReviewSuggestion,
+}: Pick<ConnectAiWizardProps, 'run' | 'onReviewSuggestion'> & { strictOfflineLocked: boolean }) {
   const [pasted, setPasted] = useState('');
   const [result, setResult] = useState<{ suggestion: AiSuggestion | null; error: string | null }>({ suggestion: null, error: null });
   useEffect(() => setResult({ suggestion: null, error: null }), [run]);
+  if (!run && strictOfflineLocked) {
+    return (
+      <p role="alert" data-testid="chat-blocked" className="flex items-start gap-2 rounded-xl border border-amber-300/40 bg-amber-300/10 p-3 text-[13.5px] text-amber-100">
+        <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        Strict Offline Mode is active. Nothing can be copied to a browser chat.
+      </p>
+    );
+  }
   if (!run) return <p data-testid="chat-no-run" className="text-[13.5px] text-subtle">Open a run first, then come back here to copy its summary.</p>;
 
   let summary = '';
   try {
+    if (strictOfflineLocked) {
+      throw new Error('This run is strictly offline. Nothing from it can be copied to a chat.');
+    }
     summary = buildChatSummary(run);
   } catch (e) {
     return (
@@ -203,6 +238,10 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
   const target: ConnectTarget = where === 'claude-desktop' ? 'claude-desktop' : client;
   const picked = AGENT_CLIENTS.find((c) => c.target === client)!;
   const shown = report?.target === target ? report.value : null;
+  const safeMcpbHref = sanitizeMcpbUrl(mcpbUrl);
+  const effectiveStrictOffline =
+    privacyTier === 'strict_offline' || Boolean(run?.clinicalStrictOffline) || run?.privacyTier === 'strict_offline';
+  const displayTier: PrivacyTier = effectiveStrictOffline ? 'strict_offline' : privacyTier;
 
   const act = async (work: () => Promise<string | null>, failed: string) => {
     setBusy(true);
@@ -217,7 +256,7 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
     }
   };
   const connect = () => {
-    if (!onConnect) return;
+    if (!onConnect || effectiveStrictOffline) return;
     setReport(null);
     void act(async () => {
       const value = await onConnect(target);
@@ -233,10 +272,10 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
           <h2 id={titleId} className="text-[19px] font-semibold tracking-[-0.02em] text-white">Connect AI</h2>
           <p data-testid="privacy-banner" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-muted">
             <span>
-              Raw files stay on device{privacyTier === 'strict_offline' ? ' · strict_offline active' : ' · only approved results shared'}
+              Raw files stay on device{effectiveStrictOffline ? ' · strict_offline active' : ' · only approved results shared'}
             </span>
             <span data-testid="privacy-pill" className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 font-mono text-[10.5px] text-subtle">
-              {privacyTier}
+              {displayTier}
             </span>
           </p>
         </div>
@@ -271,28 +310,37 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
 
       {where === 'claude-desktop' && (
         <div data-testid="panel-claude-desktop" className="glass flex flex-col gap-3 rounded-2xl p-5">
-          <h3 className="text-[15px] font-semibold text-white">Install the bundle (.mcpb)</h3>
-          <p className="text-[13.5px] text-subtle">Claude Desktop opens it and asks you to confirm. It uses {privacyTier} and ~/OSI-Vault.</p>
-          {onInstallMcpb ? (
-            <button type="button" data-testid="install-mcpb" disabled={busy} onClick={() => void act(async () => { await onInstallMcpb(); return 'Bundle opened. Confirm it in Claude Desktop.'; }, 'The bundle could not be opened.')} className={PRIMARY}>
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Install in Claude Desktop
-            </button>
-          ) : mcpbUrl ? (
-            <a data-testid="install-mcpb" href={mcpbUrl} download className={PRIMARY}>
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Download for Claude Desktop
-            </a>
+          {effectiveStrictOffline ? (
+            <p role="alert" data-testid="strict-offline-ai-lock" className="flex items-start gap-2 rounded-xl border border-amber-300/40 bg-amber-300/10 p-3 text-[13.5px] text-amber-100">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              Strict Offline Mode is active. Cloud AI bundle installation and external MCP connections are locked while clinical or strict-offline data is open.
+            </p>
           ) : (
             <>
-              <p className="text-[13px] text-muted">The bundle is part of the desktop app. In a terminal, this does the same:</p>
-              <Command target="claude-desktop" />
-            </>
-          )}
-          {onConnect && (
-            <>
-              <button type="button" data-testid="run-handshake" disabled={busy} onClick={connect} className={PRIMARY}>{busy ? 'Checking' : 'Set up and check'}</button>
-              <HandshakeProof report={shown} />
+              <h3 className="text-[15px] font-semibold text-white">Install the bundle (.mcpb)</h3>
+              <p className="text-[13.5px] text-subtle">Claude Desktop opens it and asks you to confirm. It uses {displayTier} and ~/OSI-Vault.</p>
+              {onInstallMcpb ? (
+                <button type="button" data-testid="install-mcpb" disabled={busy} onClick={() => void act(async () => { await onInstallMcpb(); return 'Bundle opened. Confirm it in Claude Desktop.'; }, 'The bundle could not be opened.')} className={PRIMARY}>
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  Install in Claude Desktop
+                </button>
+              ) : safeMcpbHref ? (
+                <a data-testid="install-mcpb" href={safeMcpbHref} download rel="noopener noreferrer" className={PRIMARY}>
+                  <Download className="h-4 w-4" aria-hidden="true" />
+                  Download for Claude Desktop
+                </a>
+              ) : (
+                <>
+                  <p className="text-[13px] text-muted">The bundle is part of the desktop app. In a terminal, this does the same:</p>
+                  <Command target="claude-desktop" />
+                </>
+              )}
+              {onConnect && (
+                <>
+                  <button type="button" data-testid="run-handshake" disabled={busy} onClick={connect} className={PRIMARY}>{busy ? 'Checking' : 'Set up and check'}</button>
+                  <HandshakeProof report={shown} />
+                </>
+              )}
             </>
           )}
         </div>
@@ -300,47 +348,56 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
 
       {where === 'agent' && (
         <div data-testid="panel-agent" className="glass flex flex-col gap-3 rounded-2xl p-5">
-          <div role="group" aria-label="Client" className="flex flex-wrap gap-2">
-            {AGENT_CLIENTS.map((c) => (
-              <button
-                key={c.target}
-                type="button"
-                data-testid={`client-${c.target}`}
-                aria-pressed={client === c.target}
-                disabled={busy}
-                onClick={() => {
-                  setClient(c.target);
-                  setMessage(null);
-                }}
-                className={`press-scale min-h-11 rounded-xl border px-3.5 text-[13.5px] font-medium ${client === c.target ? 'border-sky-300/60 bg-sky-300/10 text-white' : 'border-white/[0.1] text-subtle hover:border-white/25'}`}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-          <h3 className="mt-1 text-[14px] font-semibold text-white">What is added for {picked.label}</h3>
-          <p className="text-[13px] text-muted">
-            File: <code className="font-mono text-[12px] text-subtle">{picked.configPath}</code>{client === 'chatgpt' && ' (on macOS)'}. Only this entry is added. Your other servers and settings stay. The old file is backed up first. The new one is written in one step, with 0600 permissions, so only you can read it.
-          </p>
-          <pre data-testid="config-preview" aria-label={`Settings added for ${picked.label}`} tabIndex={0} className="overflow-auto rounded-xl border border-white/[0.08] bg-black/40 p-3 font-mono text-[12px] text-subtle">{configPreview(client, privacyTier)}</pre>
-          {onConnect ? (
-            <button type="button" data-testid="run-handshake" disabled={busy} onClick={connect} className={PRIMARY}>
-              <Plug className="h-4 w-4" aria-hidden="true" />
-              {busy ? 'Connecting' : `Connect ${picked.label}`}
-            </button>
+          {effectiveStrictOffline ? (
+            <p role="alert" data-testid="strict-offline-ai-lock" className="flex items-start gap-2 rounded-xl border border-amber-300/40 bg-amber-300/10 p-3 text-[13.5px] text-amber-100">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              Strict Offline Mode is active. External AI agent wiring is locked while clinical or strict-offline data is open.
+            </p>
           ) : (
             <>
-              <p className="text-[13px] text-muted">This page cannot change files on your computer. Run this in a terminal. It also does the check below.</p>
-              <Command target={client} />
+              <div role="group" aria-label="Client" className="flex flex-wrap gap-2">
+                {AGENT_CLIENTS.map((c) => (
+                  <button
+                    key={c.target}
+                    type="button"
+                    data-testid={`client-${c.target}`}
+                    aria-pressed={client === c.target}
+                    disabled={busy}
+                    onClick={() => {
+                      setClient(c.target);
+                      setMessage(null);
+                    }}
+                    className={`press-scale min-h-11 rounded-xl border px-3.5 text-[13.5px] font-medium ${client === c.target ? 'border-sky-300/60 bg-sky-300/10 text-white' : 'border-white/[0.1] text-subtle hover:border-white/25'}`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <h3 className="mt-1 text-[14px] font-semibold text-white">What is added for {picked.label}</h3>
+              <p className="text-[13px] text-muted">
+                File: <code className="font-mono text-[12px] text-subtle">{picked.configPath}</code>{client === 'chatgpt' && ' (on macOS)'}. Only this entry is added. Your other servers and settings stay. The old file is backed up first. The new one is written in one step, with 0600 permissions, so only you can read it.
+              </p>
+              <pre data-testid="config-preview" aria-label={`Settings added for ${picked.label}`} tabIndex={0} className="overflow-auto rounded-xl border border-white/[0.08] bg-black/40 p-3 font-mono text-[12px] text-subtle">{configPreview(client, displayTier)}</pre>
+              {onConnect ? (
+                <button type="button" data-testid="run-handshake" disabled={busy} onClick={connect} className={PRIMARY}>
+                  <Plug className="h-4 w-4" aria-hidden="true" />
+                  {busy ? 'Connecting' : `Connect ${picked.label}`}
+                </button>
+              ) : (
+                <>
+                  <p className="text-[13px] text-muted">This page cannot change files on your computer. Run this in a terminal. It also does the check below.</p>
+                  <Command target={client} />
+                </>
+              )}
+              <HandshakeProof report={shown} />
             </>
           )}
-          <HandshakeProof report={shown} />
         </div>
       )}
 
       {where === 'browser' && (
         <div data-testid="panel-browser" className="glass rounded-2xl p-5">
-          <BrowserChat run={run} onReviewSuggestion={onReviewSuggestion} />
+          <BrowserChat run={run} strictOfflineLocked={effectiveStrictOffline} onReviewSuggestion={onReviewSuggestion} />
         </div>
       )}
 

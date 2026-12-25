@@ -11,7 +11,7 @@
 //!   `attachedFiles`) are stored in a sibling `bridge-meta.json` so `envelope.json` remains
 //!   strictly compliant with `osi-core::handoff::HandoffEnvelope` (`#[serde(deny_unknown_fields)]`).
 
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -216,13 +216,62 @@ fn has_windows_drive_prefix(s: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
 }
 
+fn has_bidi_or_spoofing_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+    })
+}
+
+fn contains_windows_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 3 {
+        return false;
+    }
+    for i in 0..=(b.len() - 3) {
+        let prev_ok = i == 0 || !b[i - 1].is_ascii_alphanumeric();
+        if prev_ok && b[i].is_ascii_alphabetic() && b[i + 1] == b':' && matches!(b[i + 2], b'/' | b'\\') {
+            return true;
+        }
+    }
+    false
+}
+
 fn validate_no_host_path_in_label(label: &str) -> Result<()> {
-    let lower = label.trim().to_ascii_lowercase();
-    if lower.starts_with("file://")
-        || has_windows_drive_prefix(label.trim())
-        || ["/users/", "/var/", "/private/", "/home/", "/tmp/", "/etc/"]
-            .iter()
-            .any(|p| lower.starts_with(p))
+    if has_bidi_or_spoofing_char(label) {
+        return Err(Error::InvalidArgument(
+            "label must not contain Unicode bidirectional override characters".into(),
+        ));
+    }
+    let trimmed = label.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("file://")
+        || trimmed.starts_with("\\\\")
+        || has_windows_drive_prefix(trimmed)
+        || contains_windows_drive_path(trimmed)
+        || [
+            "/users/",
+            "/var/",
+            "/private/",
+            "/home/",
+            "/tmp/",
+            "/etc/",
+            "/volumes/",
+            "/mnt/",
+            "/opt/",
+            "/gpfs/",
+            "/scratch/",
+            "/root/",
+            "/srv/",
+        ]
+        .iter()
+        .any(|p| lower.contains(p))
     {
         return Err(Error::InvalidArgument(
             "label must not embed absolute host file paths or file:// URIs".into(),
@@ -602,6 +651,7 @@ fn validate_safe_file_name(file_name: &str) -> Result<()> {
 }
 
 fn read_receipt_consumed_at(vault: &Vault, dir: &Path, consumer: &str) -> Result<Option<String>> {
+    validate_studio_id(consumer, "consumer")?;
     let handoff_root = vault.folder_dir(HANDOFF_FOLDER);
     let receipt_path = dir.join(RECEIPTS_DIR).join(format!("{consumer}.json"));
     match fs::symlink_metadata(&receipt_path) {
@@ -615,11 +665,16 @@ fn read_receipt_consumed_at(vault: &Vault, dir: &Path, consumer: &str) -> Result
                 )));
             }
             vault.ensure_within(&handoff_root, &receipt_path)?;
-            let raw = fs::read(&receipt_path)?;
-            let val: Value = serde_json::from_slice(&raw)?;
+            let Ok(raw) = vault.read_resolved_bounded(&receipt_path, "receipt", 64 * 1024) else {
+                return Ok(None);
+            };
+            let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
+                return Ok(None);
+            };
             Ok(val
                 .get("consumedAtIso")
                 .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned))
         }
     }
@@ -854,6 +909,13 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
                 .into(),
         ));
     }
+    if payload_contract.starts_with("osi.panel.svg") && !is_svg_media(&input.mime_type, &file_name)
+    {
+        return Err(Error::InvalidArgument(
+            "osi.panel.svg* payloadContract requires image/svg+xml MIME type or .svg fileName"
+                .into(),
+        ));
+    }
     let clean_sha256 = if payload_contract.starts_with("osi.panel.svg") {
         let sanitized = svg_firewall::sanitize_svg(&bytes)?;
         if !sanitized.dropped_visuals.is_empty() {
@@ -951,19 +1013,57 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
     Ok(payload_from_v2(vault, envelope, sidecar))
 }
 
+fn write_once_receipt(receipt_path: &Path, handoff_id: &str, consumer: &str) -> Result<Option<String>> {
+    let ts = now_iso();
+    let receipt = json!({
+        "handoffId": handoff_id,
+        "consumer": consumer,
+        "consumedAtIso": ts,
+    });
+    let encoded = canonical_json(&receipt);
+    let mut opts = fs::File::options();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(receipt_path) {
+        Ok(mut file) => {
+            file.write_all(encoded.as_bytes())?;
+            file.sync_all()?;
+            Ok(Some(ts))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(Error::Io(e)),
+    }
+}
+
 /// `consume_handoff`: verifies payload size, `rawSha256`, and (for SVG) runs `svg_firewall`
 /// + verifies `cleanSha256`, returning sanitized SVG bytes without mutating `envelope.json`
 /// (consumption timestamp is recorded exclusively in `receipts/<consumer>.json`).
 pub fn consume(vault: &Vault, handoff_id: &str) -> Result<(HandoffPayload, Vec<u8>)> {
-    consume_for_caller(vault, handoff_id, None)
+    consume_internal(vault, handoff_id, None, true)
 }
 
-/// Caller-aware `consume_handoff`: when `expected_consumer` is `Some(studio_slug)`, verifies
-/// `to_studio == studio_slug` BEFORE reading payload bytes or writing any consumption receipt.
+/// Caller-aware `consume_handoff`:
+/// - When `expected_consumer` is `Some(studio_slug)`, verifies `to_studio == studio_slug` BEFORE
+///   reading payload bytes and records a write-once `receipts/<to_app>.json`.
+/// - When `expected_consumer` is `None` (Hub inspection), verifies integrity and returns sanitized
+///   bytes WITHOUT forging a consumption receipt for `to_app`.
 pub fn consume_for_caller(
     vault: &Vault,
     handoff_id: &str,
     expected_consumer: Option<&str>,
+) -> Result<(HandoffPayload, Vec<u8>)> {
+    consume_internal(vault, handoff_id, expected_consumer, expected_consumer.is_some())
+}
+
+fn consume_internal(
+    vault: &Vault,
+    handoff_id: &str,
+    expected_consumer: Option<&str>,
+    record_receipt: bool,
 ) -> Result<(HandoffPayload, Vec<u8>)> {
     let id = parse_handoff_id(handoff_id)?;
     let loaded = read_loaded(vault, &id)?;
@@ -978,11 +1078,21 @@ pub fn consume_for_caller(
                     )));
                 }
             }
+            if env.size_bytes > MAX_HANDOFF_BYTES as u64 {
+                return Err(Error::TooLarge(format!(
+                    "handoff {handoff_id} declared size {} exceeds {MAX_HANDOFF_BYTES}",
+                    env.size_bytes
+                )));
+            }
             let dir = handoff_root.join(&env.handoff_id);
             vault.ensure_within(&handoff_root, &dir)?;
             let payload_path = dir.join(PAYLOAD_DIR).join(&env.file_name);
             vault.ensure_within(&handoff_root, &payload_path)?;
-            let bytes = fs::read(&payload_path)?;
+            let bytes = vault.read_resolved_bounded(
+                &payload_path,
+                &env.file_name,
+                MAX_HANDOFF_BYTES as u64,
+            )?;
             if bytes.len() as u64 != env.size_bytes {
                 return Err(Error::InvalidArgument(format!(
                     "handoff {handoff_id} payload is {} bytes, manifest says {}",
@@ -1026,23 +1136,21 @@ pub fn consume_for_caller(
                 } else {
                     bytes
                 };
-            let receipts_dir = dir.join(RECEIPTS_DIR);
-            vault.ensure_within(&handoff_root, &receipts_dir)?;
-            fs::create_dir_all(&receipts_dir)?;
-            let receipt_path = receipts_dir.join(format!("{}.json", env.to_app));
-            vault.ensure_within(&handoff_root, &receipt_path)?;
-            if env.consumed_at_iso.is_none() {
+            if record_receipt && env.consumed_at_iso.is_none() {
+                let receipts_dir = dir.join(RECEIPTS_DIR);
+                vault.ensure_within(&handoff_root, &receipts_dir)?;
+                fs::create_dir_all(&receipts_dir)?;
+                vault.ensure_within(&handoff_root, &receipts_dir)?;
+                let receipt_path = receipts_dir.join(format!("{}.json", env.to_app));
+                vault.ensure_within(&handoff_root, &receipt_path)?;
                 if let Some(existing_ts) = read_receipt_consumed_at(vault, &dir, &env.to_app)? {
                     env.consumed_at_iso = Some(existing_ts);
+                } else if let Some(created_ts) =
+                    write_once_receipt(&receipt_path, &env.handoff_id, &env.to_app)?
+                {
+                    env.consumed_at_iso = Some(created_ts);
                 } else {
-                    let ts = now_iso();
-                    let receipt = json!({
-                        "handoffId": env.handoff_id,
-                        "consumer": env.to_app,
-                        "consumedAtIso": ts,
-                    });
-                    atomic_write(&receipt_path, canonical_json(&receipt).as_bytes())?;
-                    env.consumed_at_iso = Some(ts);
+                    env.consumed_at_iso = read_receipt_consumed_at(vault, &dir, &env.to_app)?;
                 }
             }
             Ok((payload_from_v2(vault, env, sidecar), delivered_bytes))
@@ -1056,11 +1164,21 @@ pub fn consume_for_caller(
                     )));
                 }
             }
+            if rec.size_bytes > MAX_HANDOFF_BYTES as u64 {
+                return Err(Error::TooLarge(format!(
+                    "handoff {handoff_id} declared size {} exceeds {MAX_HANDOFF_BYTES}",
+                    rec.size_bytes
+                )));
+            }
             let dir = handoff_root.join(&rec.handoff_id);
             vault.ensure_within(&handoff_root, &dir)?;
             let payload_path = dir.join(&rec.file_name);
             vault.ensure_within(&handoff_root, &payload_path)?;
-            let bytes = fs::read(&payload_path)?;
+            let bytes = vault.read_resolved_bounded(
+                &payload_path,
+                &rec.file_name,
+                MAX_HANDOFF_BYTES as u64,
+            )?;
             if bytes.len() as u64 != rec.size_bytes {
                 return Err(Error::InvalidArgument(format!(
                     "handoff {handoff_id} payload is {} bytes, manifest says {}",
@@ -1080,7 +1198,7 @@ pub fn consume_for_caller(
             } else {
                 bytes
             };
-            if rec.consumed_at_iso.is_none() {
+            if record_receipt && rec.consumed_at_iso.is_none() {
                 let manifest_path = dir.join(MANIFEST_NAME);
                 vault.ensure_within(&handoff_root, &manifest_path)?;
                 rec.consumed_at_iso = Some(now_iso());
@@ -1114,7 +1232,7 @@ pub fn list(vault: &Vault, to_studio: Option<&str>) -> Result<Vec<HandoffPayload
             LoadedHandoff::V2(env, sidecar) => payload_from_v2(vault, env, sidecar),
             LoadedHandoff::V1(rec) => payload_from_v1(vault, rec),
         };
-        if to_studio.is_some_and(|t| !t.is_empty() && t != payload.to_studio) {
+        if to_studio.is_some_and(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&payload.to_studio)) {
             continue;
         }
         out.push(payload);
@@ -1587,5 +1705,39 @@ mod tests {
         write_envelope_v2(&dir, &env).unwrap();
         assert!(consume(&v, &created.handoff_id).is_err());
         assert!(list(&v, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hub_preview_consume_does_not_forge_receipt_and_corrupt_receipt_does_not_hide_handoff() {
+        let (_d, v) = vault();
+        let created = create(&v, input("figsmith", "panel.svg", b"<svg/>")).unwrap();
+        let receipt_path = v
+            .root()
+            .join("Handoff")
+            .join(&created.handoff_id)
+            .join(RECEIPTS_DIR)
+            .join("figsmith.json");
+
+        // Hub (`expected_consumer: None`) inspects handoff without forging `receipts/figsmith.json`.
+        let (hub_view, _) = consume_for_caller(&v, &created.handoff_id, None).unwrap();
+        assert!(hub_view.consumed_at_iso.is_none());
+        assert!(!receipt_path.exists());
+
+        // Corrupt receipt JSON on disk does NOT hide the handoff from `list()`.
+        fs::write(&receipt_path, b"{corrupt").unwrap();
+        assert_eq!(list(&v, Some("FIGSMITH")).unwrap().len(), 1);
+        fs::remove_file(&receipt_path).unwrap();
+
+        // Intended studio (`Some("figsmith")`) records the write-once receipt.
+        let (studio_view, _) =
+            consume_for_caller(&v, &created.handoff_id, Some("figsmith")).unwrap();
+        assert!(studio_view.consumed_at_iso.is_some());
+        assert!(receipt_path.is_file());
+
+        // Symmetric SVG contract <-> MIME enforcement: `osi.panel.svg/1` with `text/csv` is rejected.
+        let mut mismatch = input("figsmith", "table.csv", b"a,b\n1,2\n");
+        mismatch.mime_type = "text/csv".into();
+        mismatch.payload_contract = Some("osi.panel.svg/1".into());
+        assert!(create(&v, mismatch).is_err());
     }
 }

@@ -25,6 +25,7 @@ export interface OsiHostCapabilities {
 export interface OsiHostContext {
   readonly schemaVersion: 1 | 2;
   readonly hostVersion: string;
+  readonly runtime?: 'pwa' | 'native';
   readonly platform: OsiHostPlatform;
   readonly studioSlug: string;
   readonly vaultRoot: string;
@@ -210,6 +211,7 @@ export interface MultiUtiClipboardPayload {
   plainText?: string;
   customUti?: string;
   customDataBase64?: string;
+  localOnly?: boolean;
 }
 
 export interface LabImageCaptureOptions {
@@ -360,9 +362,12 @@ export function getHostCapabilities(host: OsiHostContext | null = getOsiHost()):
   if (!host) {
     return { ...DEFAULT_WEB_PWA_CAPABILITIES };
   }
-  const base = isDesktopPlatform(host.platform)
-    ? DEFAULT_DESKTOP_CAPABILITIES
-    : DEFAULT_IOS_V1_CAPABILITIES;
+  const base =
+    host.runtime === 'pwa'
+      ? DEFAULT_WEB_PWA_CAPABILITIES
+      : isDesktopPlatform(host.platform)
+        ? DEFAULT_DESKTOP_CAPABILITIES
+        : DEFAULT_IOS_V1_CAPABILITIES;
   if (!host.capabilities) {
     return { ...base };
   }
@@ -377,10 +382,26 @@ export function getHostCapabilities(host: OsiHostContext | null = getOsiHost()):
 }
 
 function normalizeRelativeAssetPath(relativePath: string): string {
-  const cleaned = relativePath.replace(/\\/g, '/').replace(/^(\.\/|\/)+/, '');
-  const parts = cleaned.split('/').filter((segment) => segment.length > 0 && segment !== '.');
-  if (parts.some((segment) => segment === '..')) {
-    throw new Error(`Invalid relative binary path (traversal rejected): ${relativePath}`);
+  // eslint-disable-next-line no-control-regex
+  if (!relativePath || /[\\:?#%\u0000-\u001f\u007f]/.test(relativePath)) {
+    throw new Error(`Invalid relative binary path (forbidden characters): ${relativePath}`);
+  }
+  const stripped = relativePath.startsWith('./')
+    ? relativePath.slice(2)
+    : relativePath.startsWith('/')
+      ? relativePath.slice(1)
+      : relativePath;
+  if (!stripped) {
+    throw new Error(`Invalid relative binary path (empty): ${relativePath}`);
+  }
+  const parts = stripped.split('/');
+  for (const segment of parts) {
+    if (segment === '..') {
+      throw new Error(`Invalid relative binary path (traversal rejected): ${relativePath}`);
+    }
+    if (segment === '' || segment.startsWith('.')) {
+      throw new Error(`Invalid relative binary path (empty or hidden segment): ${relativePath}`);
+    }
   }
   return parts.join('/');
 }
@@ -390,9 +411,9 @@ const DEFAULT_R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
 /**
  * Resolve a studio asset/binary URL across all OSI host targets:
  * - Custom host resolver (`host.resolveBinaryUrl`) when running in the matching studio context
- * - Desktop (`macos` / `windows` / `linux` or `osiapp` protocol): `osiapp://<slug>/<path>`
- * - iOS / iPadOS (`tauri` protocol): `./studios/<slug>/<path>`
- * - Web PWA (no native host): R2 CDN (`https://bundles.openscienceinfra.com/<slug>/<version>/<path>`)
+ * - Desktop installed studio (`osiapp` protocol): `osiapp://<slug>/<path>`
+ * - iOS / iPadOS or desktop bundled studio (`tauri` protocol): `/studios/<slug>/<path>`
+ * - Web PWA (no native host or `https` protocol): R2 CDN (`https://bundles.openscienceinfra.com/<slug>/<version>/<path>`)
  *   or `githubFallbackUrl` when R2 is disabled/unconfigured.
  */
 export function resolveStudioBinaryUrl(
@@ -413,11 +434,11 @@ export function resolveStudioBinaryUrl(
 
   if (host) {
     const caps = getHostCapabilities(host);
-    if (caps.customProtocol === 'osiapp' || isDesktopPlatform(host.platform)) {
+    if (caps.customProtocol === 'osiapp') {
       return `osiapp://${cleanSlug}/${cleanPath}`;
     }
-    if (host.platform === 'ios' || host.platform === 'ipados' || caps.customProtocol === 'tauri') {
-      return `./studios/${cleanSlug}/${cleanPath}`;
+    if (caps.customProtocol === 'tauri') {
+      return `/studios/${cleanSlug}/${cleanPath}`;
     }
   }
 

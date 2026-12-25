@@ -626,12 +626,37 @@ export function buildDesktopDeepLink(slug: string, options: DesktopDeepLinkOptio
   return `openscienceinfra://open?${params.toString()}`;
 }
 
+const ALLOWED_WEB_BUNDLE_ORIGINS: ReadonlySet<string> = new Set([
+  R2_BUNDLES_ORIGIN,
+  GITHUB_PAGES_ORIGIN,
+]);
+
+function assertAllowedWebBundleUrl(candidateUrl: string, extraAllowedOrigin?: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(candidateUrl);
+  } catch {
+    throw new Error(`Invalid studio bundle URL in registry.v2: ${candidateUrl}`);
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error(`Studio bundle URL must use credential-free HTTPS: ${candidateUrl}`);
+  }
+  const allowed =
+    ALLOWED_WEB_BUNDLE_ORIGINS.has(parsed.origin) ||
+    (Boolean(extraAllowedOrigin) && parsed.origin === extraAllowedOrigin);
+  if (!allowed) {
+    throw new Error(`Untrusted studio bundle origin in registry.v2: ${parsed.origin}`);
+  }
+  return parsed.href;
+}
+
 function deriveGithubFallbackUrl(app: RegistryAppEntry): string {
   const explicit = app.platforms['web-github-pages']?.url;
-  if (explicit) return explicit;
+  if (explicit) return assertAllowedWebBundleUrl(explicit);
   const repoFromProvenance = app.provenance?.repo?.split('/').filter(Boolean).pop()?.replace(/\.git$/i, '');
-  const repoName = repoFromProvenance || GITHUB_REPO_BY_APP_ID[app.id] || app.id;
-  return `${GITHUB_PAGES_ORIGIN}/${repoName}/`;
+  const rawRepo = repoFromProvenance || GITHUB_REPO_BY_APP_ID[app.id] || app.id;
+  const safeRepo = /^[A-Za-z0-9._-]{1,100}$/.test(rawRepo) && rawRepo !== '.' && rawRepo !== '..' ? rawRepo : app.id;
+  return `${GITHUB_PAGES_ORIGIN}/${safeRepo}/`;
 }
 
 /**
@@ -655,9 +680,11 @@ export function resolveStudioBundleUrl(
   }
 
   const r2Origin = (options.r2Origin ?? R2_BUNDLES_ORIGIN).replace(/\/+$/, '');
-  const r2Url =
+  const extraOrigin = options.r2Origin ? new URL(r2Origin).origin : undefined;
+  const rawR2Url =
     entry.platforms['web-r2']?.url ??
     `${r2Origin}/${entry.id}/${encodeURIComponent(entry.version)}/index.html`;
+  const r2Url = assertAllowedWebBundleUrl(rawR2Url, extraOrigin);
   const githubFallbackUrl = deriveGithubFallbackUrl(entry);
   const r2Configured = options.r2Configured !== false && Boolean(r2Url);
   const r2Reachable = options.r2Reachable !== false;
@@ -715,20 +742,36 @@ const SIG_HEX_128_RE = /^[0-9a-f]{128}$/i;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+function isValidHttpsArtifactUrl(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' && !u.username && !u.password && u.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** The fields the Store reads from every entry, so that a malformed catalog cannot break it. */
 function isUsableEntry(value: unknown): value is RegistryAppEntry {
   if (!isRecord(value) || !isRecord(value.platforms) || !Array.isArray(value.tags)) return false;
+  const platformEntries = Object.values(value.platforms);
+  if (platformEntries.length === 0) return false;
   return (
     typeof value.id === 'string' &&
     /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.id) &&
     ['version', 'runtime', 'tier', 'discipline', 'description', 'manifestSha256'].every(
-      (key) => typeof value[key] === 'string',
+      (key) => typeof value[key] === 'string' && (value[key] as string).trim().length > 0,
     ) &&
-    Object.values(value.platforms).every(
+    SHA256_HEX_RE.test(value.manifestSha256 as string) &&
+    (value.toolManifestSha256 === undefined ||
+      (typeof value.toolManifestSha256 === 'string' && SHA256_HEX_RE.test(value.toolManifestSha256))) &&
+    platformEntries.every(
       (p) =>
         isRecord(p) &&
-        typeof p.url === 'string' &&
-        p.url.startsWith('https://') &&
+        isValidHttpsArtifactUrl(p.url) &&
+        (p.sizeBytes === undefined ||
+          (typeof p.sizeBytes === 'number' && Number.isSafeInteger(p.sizeBytes) && p.sizeBytes >= 0)) &&
         typeof p.sha256 === 'string' &&
         SHA256_HEX_RE.test(p.sha256),
     )
@@ -786,6 +829,13 @@ export function verifyRegistryCatalog(
   const badIndex = catalog.apps.findIndex((app) => !isUsableEntry(app));
   if (badIndex >= 0) return malformed(`Registry app #${badIndex + 1} is malformed.`);
   const apps = catalog.apps as RegistryAppEntry[];
+  const seenIds = new Set<string>();
+  for (const app of apps) {
+    if (seenIds.has(app.id)) {
+      return malformed(`Duplicate app id "${app.id}" in registry catalog.`);
+    }
+    seenIds.add(app.id);
+  }
 
   const refused = (
     code: RegistryErrorCode,
@@ -806,14 +856,20 @@ export function verifyRegistryCatalog(
     return refused('REGISTRY_EXPIRED', `Registry catalog expired at ${String(expiresIso || 'unknown time')}.`);
   }
 
-  if (
-    typeof options.storedTargetsVersion === 'number' &&
-    targetsVersion < options.storedTargetsVersion
-  ) {
-    return refused(
-      'ROLLBACK_REJECTED',
-      `Monotonic rollback rejected: candidate targetsVersion ${targetsVersion} < stored ${options.storedTargetsVersion}.`,
-    );
+  if (options.storedTargetsVersion !== undefined) {
+    if (
+      typeof options.storedTargetsVersion !== 'number' ||
+      !Number.isSafeInteger(options.storedTargetsVersion) ||
+      options.storedTargetsVersion < 0
+    ) {
+      return refused('ROLLBACK_REJECTED', 'Invalid storedTargetsVersion.');
+    }
+    if (targetsVersion < options.storedTargetsVersion) {
+      return refused(
+        'ROLLBACK_REJECTED',
+        `Monotonic rollback rejected: candidate targetsVersion ${targetsVersion} < stored ${options.storedTargetsVersion}.`,
+      );
+    }
   }
 
   if (options.targetAppId) {
@@ -1140,10 +1196,10 @@ export function diffAppPermissions(
  */
 export async function loadVerifiedRegistry(
   url = '/registry.json',
-  options: VerifySignedRegistryOptions & { fetchFn?: typeof fetch } = {},
+  options: VerifySignedRegistryOptions & { fetchFn?: typeof fetch; strictOffline?: boolean } = {},
 ): Promise<{ registry: RegistryV2; verification: RegistryVerificationResult; source: 'remote' | 'default' }> {
-  const { fetchFn, ...verifyOptions } = options;
-  const fetchImpl = fetchFn ?? (typeof fetch === 'function' ? fetch : null);
+  const { fetchFn, strictOffline, ...verifyOptions } = options;
+  const fetchImpl = strictOffline ? null : (fetchFn ?? (typeof fetch === 'function' ? fetch : null));
   let fetched: unknown;
   if (fetchImpl) {
     try {

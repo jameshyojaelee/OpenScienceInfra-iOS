@@ -103,9 +103,37 @@ describe('@osi/mobile-kit bridge', () => {
         customProtocol: 'tauri',
       });
       expect(resolveStudioBinaryUrl('pstash', './assets/enzyme.wasm')).toBe(
-        './studios/pstash/assets/enzyme.wasm',
+        '/studios/pstash/assets/enzyme.wasm',
       );
+      expect(
+        new URL(
+          resolveStudioBinaryUrl('pstash', './assets/enzyme.wasm'),
+          'tauri://localhost/studios/pstash/index.html',
+        ).href,
+      ).toBe('tauri://localhost/studios/pstash/assets/enzyme.wasm');
     }
+  });
+
+  it('honors runtime=pwa and bundled desktop customProtocol=tauri without doubling studio paths', () => {
+    vi.stubGlobal('window', {
+      __OSI_HOST__: makeHost({ schemaVersion: 1, runtime: 'pwa', platform: 'ios' }),
+    });
+    expect(getHostCapabilities().customProtocol).toBe('https');
+    expect(getHostCapabilities().r2LazyBundles).toBe(true);
+    expect(resolveStudioBinaryUrl('sigcurve', 'assets/fit.wasm', { version: '0.3.2' })).toBe(
+      'https://bundles.openscienceinfra.com/sigcurve/0.3.2/assets/fit.wasm',
+    );
+
+    vi.stubGlobal('window', {
+      __OSI_HOST__: makeHost({
+        schemaVersion: 2,
+        platform: 'macos',
+        capabilities: { customProtocol: 'tauri' },
+      }),
+    });
+    expect(resolveStudioBinaryUrl('pstash', 'assets/enzyme.wasm')).toBe(
+      '/studios/pstash/assets/enzyme.wasm',
+    );
   });
 
   it('supports v2 desktop capabilities and osiapp:// resolution across macOS, Linux, and Windows', () => {
@@ -178,6 +206,9 @@ describe('@osi/mobile-kit bridge', () => {
     ).toBe('https://jameshyojaelee.github.io/SigCurve/index.html');
 
     expect(() => resolveStudioBinaryUrl('sigcurve', '../secret.bin')).toThrow(/traversal/i);
+    expect(() => resolveStudioBinaryUrl('sigcurve', 'assets\\fit.wasm')).toThrow(/forbidden/i);
+    expect(() => resolveStudioBinaryUrl('sigcurve', 'assets/%2e%2e/fit.wasm')).toThrow(/forbidden/i);
+    expect(() => resolveStudioBinaryUrl('sigcurve', '.hidden/fit.wasm')).toThrow(/hidden/i);
   });
 
   it('routes osiStore commands through plugin:osi-store|store_* matching tauri-plugin-osi-store', async () => {

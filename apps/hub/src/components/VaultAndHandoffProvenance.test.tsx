@@ -245,5 +245,39 @@ describe('HandoffInbox instant search, v2 cryptographic verification badges, and
         sha256: 'not-a-sha256',
       }).status,
     ).toBe('invalid');
+
+    // Downgraded SVG handoff (stripped schemaVersion/protocol, carries rawSha256 without cleanSha256) MUST still be invalid
+    expect(
+      verifyHandoffProvenance({
+        handoffId: 'h-downgraded-svg',
+        fromStudio: 'pstash',
+        toStudio: 'figsmith',
+        mimeType: 'image/svg+xml',
+        label: 'downgraded',
+        fileName: 'panel.svg',
+        filePath: 'x',
+        rawSha256: SHA_A,
+        createdAtIso: '2026-12-24T00:00:00Z',
+      }).status,
+    ).toBe('invalid');
+  });
+
+  it('quarantines invalid handoffs in HandoffInbox by disabling Open', () => {
+    const onOpen = vi.fn();
+    render(
+      <HandoffInbox
+        handoffs={handoffs}
+        state="ready"
+        studios={STUDIOS}
+        onOpen={onOpen}
+        onRefresh={vi.fn()}
+      />,
+    );
+    const items = screen.getAllByTestId('handoff-item');
+    const tamperedCard = items[2]!;
+    const quarantinedBtn = within(tamperedCard).getByRole('button', { name: /Quarantined/i }) as HTMLButtonElement;
+    expect(quarantinedBtn.disabled).toBe(true);
+    fireEvent.click(quarantinedBtn);
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });

@@ -92,7 +92,8 @@ impl PlatformCore {
     /// then `Handoff/Imports`.
     pub fn import_dir(&self, studio_slug: Option<&str>, name: &str) -> Result<PathBuf> {
         if let Some(slug) = studio_slug.filter(|s| !s.trim().is_empty()) {
-            return Ok(self.vault.folder_dir(studio_folder(slug)?));
+            let folder = crate::vault::studio_folder_path(slug)?;
+            return Ok(self.vault.folder_dir(&folder));
         }
         let ext = split_extension(name).1;
         Ok(match folder_for_extension(ext) {
@@ -165,6 +166,18 @@ impl PlatformCore {
         capture: CapturedImage,
         label: Option<&str>,
     ) -> Result<LabImageCaptureResult> {
+        self.import_capture_for_studio(staging_dir, capture, label, "pixelogy")
+    }
+
+    /// Names a capture written by the camera into `staging_dir` and moves it into the target
+    /// studio's vault folder (`Imaging/` for `pixelogy`/Hub, `CellCounts/` for `cytocount`).
+    pub fn import_capture_for_studio(
+        &self,
+        staging_dir: &Path,
+        capture: CapturedImage,
+        label: Option<&str>,
+        target_studio: &str,
+    ) -> Result<LabImageCaptureResult> {
         let result = (|| {
             let staging = staging_dir.canonicalize()?;
             let source = PathBuf::from(&capture.path);
@@ -182,7 +195,7 @@ impl PlatformCore {
                 .map(|l| sanitize_file_name(l, "lab-image"))
                 .unwrap_or_else(|| format!("lab-image-{stamp}"));
             let name = format!("{stem}.{ext}");
-            let dir = self.vault.folder_dir(studio_folder("pixelogy")?);
+            let dir = self.vault.folder_dir(studio_folder(target_studio)?);
             let final_path = move_to_unique(&source, &dir, &name)?;
             let file = picked_file(&final_path);
             Ok(LabImageCaptureResult {
@@ -211,8 +224,10 @@ impl PlatformCore {
         request: VideoExportStartRequest,
         owner: Option<String>,
     ) -> Result<VideoSession> {
-        let folder = studio_folder(request.studio_slug.as_deref().unwrap_or("figsmith"))?;
-        let output_dir = self.vault.folder_dir(folder);
+        let folder = crate::vault::studio_folder_path(
+            request.studio_slug.as_deref().unwrap_or("figsmith"),
+        )?;
+        let output_dir = self.vault.folder_dir(&folder);
         fs::create_dir_all(&output_dir)?;
         let partial_dir = self.vault.root().join(".osi").join("exports");
         fs::create_dir_all(&partial_dir)?;

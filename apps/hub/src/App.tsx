@@ -381,6 +381,15 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
   /** Store "Launch Web App": the Hub's own copy when it has one, otherwise the bundle the catalog lists. */
   const launchFromStore = useCallback(
     (app: RegistryAppEntry) => {
+      if (app.revoked) {
+        platform.haptic('warning');
+        showNotice({
+          tone: 'error',
+          title: `${app.displayName ?? app.id} has been revoked`,
+          body: 'Revoked packages cannot be launched from the Catalog.',
+        });
+        return;
+      }
       if (isOsiDesktopHost() || findStudio(studios, app.id)?.bundled || isNativeHost()) {
         launch(app.id);
         return;
@@ -394,7 +403,15 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
         });
         return;
       }
-      void probeAndResolveStudioBundleUrl(app).then((bundle) => navigate(bundle.url));
+      void probeAndResolveStudioBundleUrl(app)
+        .then((bundle) => navigate(bundle.url))
+        .catch((err: unknown) => {
+          showNotice({
+            tone: 'error',
+            title: `Blocked untrusted bundle URL for ${app.id}`,
+            body: err instanceof Error ? err.message : 'Catalog bundle URL failed origin verification.',
+          });
+        });
     },
     [launch, navigate, platform, showNotice, strictOffline, studios],
   );
@@ -458,9 +475,31 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
       }
       void loadVault();
     });
+    const offHubNav = platform.onHubNavigation
+      ? platform.onHubNavigation((event) => {
+          void loadHandoffs();
+          void loadVault();
+          if (event.kind === 'open') {
+            try {
+              const parsed = new URL(event.url);
+              const slug = parsed.searchParams.get('slug')?.trim().toLowerCase() ?? '';
+              if (/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug) && slug !== 'hub') {
+                launchRef.current(slug, {
+                  handoffId: parsed.searchParams.get('handoffId') ?? undefined,
+                  filePath: parsed.searchParams.get('filePath') ?? undefined,
+                  runId: parsed.searchParams.get('runId') ?? undefined,
+                });
+              }
+            } catch {
+              /* ignore malformed hub-navigation URL */
+            }
+          }
+        })
+      : () => {};
     return () => {
       offHandoff();
       offOpen();
+      offHubNav();
     };
   }, [platform, studios, loadHandoffs, loadVault]);
 
@@ -657,6 +696,7 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           />
         ) : view === 'store' ? (
           <StoreCatalog
+            strictOffline={strictOffline}
             onOpenAutoUi={(app) => {
               setAutoUiPackId(app.id);
               setAutoUiCapabilityId(undefined);

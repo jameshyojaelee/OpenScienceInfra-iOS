@@ -281,13 +281,18 @@ export const FOLDER_PREF_PREFIX = 'osi:folder-disambig:';
 
 type PrefStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
+export function folderPrefStorageKey(folderKey: string, hashKey = false): string {
+  return hashKey ? `${FOLDER_PREF_PREFIX}sha256:${sha256Hex(folderKey)}` : `${FOLDER_PREF_PREFIX}${folderKey}`;
+}
+
 /** Saved picture choices for the folders in this drop. Storage can throw in private mode. */
 export function loadFolderPrefs(files: readonly DroppedFile[], storage: PrefStorage | null | undefined): FolderPrefs {
   const prefs: Record<string, PictureKind> = {};
   for (const key of new Set(files.map((f) => folderKeyOf(f.path)))) {
     if (key === null) continue;
     try {
-      const saved = storage?.getItem(FOLDER_PREF_PREFIX + key);
+      const saved =
+        storage?.getItem(folderPrefStorageKey(key, false)) ?? storage?.getItem(folderPrefStorageKey(key, true));
       if (saved === 'cytocount' || saved === 'pixelogy') prefs[key] = saved;
     } catch {
       return prefs;
@@ -296,9 +301,14 @@ export function loadFolderPrefs(files: readonly DroppedFile[], storage: PrefStor
   return prefs;
 }
 
-export function saveFolderPref(folderKey: string, choice: PictureKind, storage: PrefStorage | null | undefined): void {
+export function saveFolderPref(
+  folderKey: string,
+  choice: PictureKind,
+  storage: PrefStorage | null | undefined,
+  options?: { hashKey?: boolean },
+): void {
   try {
-    storage?.setItem(FOLDER_PREF_PREFIX + folderKey, choice);
+    storage?.setItem(folderPrefStorageKey(folderKey, options?.hashKey === true), choice);
   } catch {
     // The choice still applies to this drop.
   }
@@ -363,8 +373,12 @@ export interface SampleMetric {
   requiresCalibration?: boolean;
 }
 
-/** Lengths, areas and volumes on an image mean nothing without `um_per_px`. */
-export const needsScale = (unit: string): boolean => /(µm|μm|um|mm|nm)(2|3|²|³|\^[23])?$/.test(unit);
+/** Lengths, areas, volumes, and physical-distance rates on an image mean nothing without `um_per_px`. */
+export const needsScale = (unit: string): boolean => {
+  const trimmed = unit.trim();
+  if (!trimmed) return false;
+  return /(?:^|[\s/(])(µm|μm|um|mm|cm|nm)(?:2|3|²|³|\^[23])?(?=$|[\s/)])/i.test(trimmed);
+};
 
 /** Value as text. Numbers that need a scale are withheld when the sample has none. */
 export function metricText(item: Pick<RunSampleItem, 'calibration'>, metric: SampleMetric): string {
@@ -439,6 +453,8 @@ export interface LedgerEvent {
   engine: string;
   engineVersion: string;
   status: 'executed' | 'refused' | 'failed';
+  /** Original status token recorded by the CLI ledger (e.g. `"ok"`, `"flagged"`, `"error"`) for exact hash verification. */
+  rawStatus?: string;
   studyState: StudyState;
   /** Methods sentence without the engine name, e.g. "Events were checked for ...". */
   description: string;
@@ -1044,8 +1060,9 @@ export function markRecomputed(
 const GENESIS = '0'.repeat(64);
 
 function ledgerDigest(event: LedgerEvent): string {
-  const { entryHash: _omitted, ...unsigned } = event;
-  return sha256Hex(canonicalJson(unsigned));
+  const { entryHash: _omitted, rawStatus, ...unsigned } = event;
+  const payload = rawStatus !== undefined ? { ...unsigned, status: rawStatus } : unsigned;
+  return sha256Hex(canonicalJson(payload));
 }
 
 export function chainLedgerEvents(events: ReadonlyArray<Omit<LedgerEvent, 'seq' | 'prevHash' | 'entryHash'>>): LedgerEvent[] {

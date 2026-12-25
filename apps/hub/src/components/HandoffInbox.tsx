@@ -333,12 +333,18 @@ export function HandoffInbox({ handoffs, state, studios, onOpen, onRefresh }: Ha
                 <HandoffProvenanceBadges handoff={h} verdict={verdict} />
                 <button
                   type="button"
-                  disabled={!target}
-                  onClick={() => onOpen(h)}
+                  disabled={!target || verdict.status === 'invalid'}
+                  onClick={() => {
+                    if (verdict.status !== 'invalid') onOpen(h);
+                  }}
                   className="press-scale mt-2.5 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl text-[13.5px] font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                   style={{ color: accent, background: hexToRgba(accent, 0.12), boxShadow: `inset 0 0 0 1px ${hexToRgba(accent, 0.3)}` }}
                 >
-                  {target ? `Open in ${target.name}` : `${sanitizeDisplayText(h.toStudio, 64)} not installed`}
+                  {verdict.status === 'invalid'
+                    ? 'Quarantined (digest mismatch)'
+                    : target
+                      ? `Open in ${target.name}`
+                      : `${sanitizeDisplayText(h.toStudio, 64)} not installed`}
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </li>

@@ -101,8 +101,9 @@ pub fn folder_for_extension(extension: &str) -> Option<&'static str> {
         | "gff" | "gff3" | "xdna" | "embl" | "sbd" | "sbol" | "snapgene" => "Plasmids",
         "fcs" | "lmd" | "wsp" | "flowcyto" | "acs" => "Cytometry",
         "tif" | "tiff" | "btf" | "ome" | "zarr" | "czi" | "nd2" | "lif" | "lsm" | "ims"
-        | "oib" | "oif" | "svs" | "qptiff" | "dcm" | "nii" | "gel" | "dng" | "png" | "jpg"
-        | "jpeg" | "heic" | "heif" | "bmp" | "gif" | "pixelogy" => "Imaging",
+        | "oib" | "oif" | "oir" | "vsi" | "svs" | "scn" | "ndpi" | "mrxs" | "qptiff" | "dcm"
+        | "nii" | "gel" | "dng" | "png" | "jpg" | "jpeg" | "heic" | "heif" | "bmp" | "gif"
+        | "pixelogy" => "Imaging",
         "chem" | "chemz" | "mol" | "mol2" | "sdf" | "smi" | "smiles" | "pdb" | "cif" | "mmcif"
         | "xyz" | "cdx" | "cdxml" | "jdx" | "dx" | "jcamp" | "fid" | "ser" | "mnova"
         | "bondsmith" => "Chemistry",
@@ -404,6 +405,17 @@ impl Vault {
             }
             fs::create_dir_all(&sub)?;
         }
+        for extra in [REVIEWS_FOLDER, "Apps"] {
+            let sub = root.join(extra);
+            if let Ok(meta) = fs::symlink_metadata(&sub) {
+                if meta.file_type().is_symlink() {
+                    return Err(Error::PathTraversal(format!(
+                        "vault folder {} must not be a symbolic link",
+                        sub.display()
+                    )));
+                }
+            }
+        }
         Ok(Self { root })
     }
 
@@ -579,20 +591,62 @@ impl Vault {
         Ok(resolved)
     }
 
-    /// Reads a vault file (size-capped for IPC).
-    pub fn read_bytes(&self, path: &str) -> Result<(PathBuf, Vec<u8>)> {
-        let resolved = self.resolve_existing(path)?;
-        let meta = fs::metadata(&resolved)?;
-        if !meta.is_file() {
-            return Err(Error::InvalidPath(format!("{path} is not a file")));
+    /// Reads an already-resolved vault file through a single `O_NOFOLLOW | O_NONBLOCK` file
+    /// descriptor with a hard `.take(max_bytes + 1)` byte cap (eliminating `stat`->`read` TOCTOU
+    /// races, symlink swaps, and FIFO/ unbounded-file hangs).
+    pub fn read_resolved_bounded(
+        &self,
+        resolved: &Path,
+        display_path: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<u8>> {
+        if fs::symlink_metadata(resolved)?.file_type().is_symlink() {
+            return Err(Error::PathTraversal(format!(
+                "{} is a symbolic link",
+                resolved.display()
+            )));
         }
-        if meta.len() > MAX_READ_BYTES {
+        let mut opts = File::options();
+        opts.read(true);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // O_NOFOLLOW (0x0100) | O_NONBLOCK (0x0004) on Darwin
+            opts.custom_flags(0x0100 | 0x0004);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // O_NOFOLLOW (0o400000) | O_NONBLOCK (0o4000) on Linux
+            opts.custom_flags(0o400000 | 0o4000);
+        }
+        let file = opts.open(resolved)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(Error::InvalidPath(format!("{display_path} is not a file")));
+        }
+        if meta.len() > max_bytes {
             return Err(Error::TooLarge(format!(
-                "{path} is {} bytes (limit {MAX_READ_BYTES})",
+                "{display_path} is {} bytes (limit {max_bytes})",
                 meta.len()
             )));
         }
-        Ok((resolved.clone(), fs::read(&resolved)?))
+        let cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
+        let mut buf = Vec::with_capacity(cap);
+        (&file).take(max_bytes.saturating_add(1)).read_to_end(&mut buf)?;
+        if buf.len() as u64 > max_bytes {
+            return Err(Error::TooLarge(format!(
+                "{display_path} exceeds {max_bytes} bytes"
+            )));
+        }
+        Ok(buf)
+    }
+
+    /// Reads a vault file (size-capped for IPC).
+    pub fn read_bytes(&self, path: &str) -> Result<(PathBuf, Vec<u8>)> {
+        let resolved = self.resolve_existing(path)?;
+        let bytes = self.read_resolved_bounded(&resolved, path, MAX_READ_BYTES)?;
+        Ok((resolved, bytes))
     }
 
     /// Validates `relative_name` and returns the absolute destination inside the studio folder,
@@ -601,13 +655,18 @@ impl Vault {
         let folder = studio_folder_path(studio_slug)?;
         let relative = validate_relative_name(relative_name)?;
         let base = self.folder_dir(&folder);
+        // Verify `&base` (e.g. `OSI-Vault/Apps/<slug>` or `OSI-Vault/Reviews`) is strictly inside
+        // `self.root` with zero symlinks BEFORE and AFTER creating directories.
+        self.ensure_within(&self.root, &base)?;
         fs::create_dir_all(&base)?;
+        self.ensure_within(&self.root, &base)?;
         let target = base.join(&relative);
-        // Check before creating anything, then again after, in case a parent is a symlink.
+        self.ensure_within(&self.root, &target)?;
         self.ensure_within(&base, &target)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
+        self.ensure_within(&self.root, &target)?;
         self.ensure_within(&base, &target)?;
         if target.is_dir() {
             return Err(Error::InvalidPath(format!(
@@ -903,6 +962,14 @@ mod tests {
             Err(Error::PathTraversal(_))
         ));
 
+        // `Apps` or `Reviews` symlinks planted under the Vault root MUST also be refused!
+        std::os::unix::fs::symlink(&outside, v.root().join("Apps")).unwrap();
+        assert!(matches!(
+            v.write_bytes("apps/elisalab", "plate.csv", b"pwn"),
+            Err(Error::PathTraversal(_))
+        ));
+        assert!(!outside.join("elisalab").exists());
+
         // `atomic_write` writes owner-only `0600` permissions on Unix and populates `PickedFile.sha256`
         use std::os::unix::fs::PermissionsExt;
         let written = v.write_bytes("pstash", "perm_check.dna", b"ACGT").unwrap();
@@ -1041,6 +1108,9 @@ mod tests {
         assert_eq!(folder_for_extension("GB"), Some("Plasmids"));
         assert_eq!(folder_for_extension(".fcs"), Some("Cytometry"));
         assert_eq!(folder_for_extension("zarr"), Some("Imaging"));
+        assert_eq!(folder_for_extension("scn"), Some("Imaging"));
+        assert_eq!(folder_for_extension("ndpi"), Some("Imaging"));
+        assert_eq!(folder_for_extension("mrxs"), Some("Imaging"));
         assert_eq!(folder_for_extension("sdf"), Some("Chemistry"));
         assert_eq!(folder_for_extension("csv"), Some("Stats"));
         assert_eq!(folder_for_extension("svg"), Some("Figures"));

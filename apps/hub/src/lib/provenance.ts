@@ -193,7 +193,7 @@ export function verifyHandoffProvenance(handoff: HandoffPayload): HandoffProvena
     };
   }
 
-  if (isSvg && !normClean && isV2) {
+  if (isSvg && !normClean) {
     return invalid('SVG handoff missing sanitized cleanSha256');
   }
 

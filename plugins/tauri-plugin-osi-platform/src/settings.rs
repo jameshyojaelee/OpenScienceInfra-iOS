@@ -70,6 +70,16 @@ fn read_privacy_policy_file(path: &Path) -> Option<bool> {
 /// Atomically writes the canonical `<vault>/.osi/privacy.yaml` policy, rejecting symlinks so
 /// writes remain strictly confined inside the vault.
 pub fn write_vault_privacy_strict_offline(vault_root: &Path, enabled: bool) -> Result<()> {
+    if !enabled {
+        if let Some(env_policy) = std::env::var_os("OSI_PRIVACY_POLICY").filter(|v| !v.is_empty()) {
+            if read_privacy_policy_file(Path::new(&env_policy)).unwrap_or(true) {
+                return Err(Error::PermissionDenied(
+                    "OSI_PRIVACY_POLICY pins strict_offline mode and cannot be relaxed at runtime"
+                        .into(),
+                ));
+            }
+        }
+    }
     let osi_dir = vault_root.join(".osi");
     if let Ok(meta) = fs::symlink_metadata(&osi_dir) {
         if meta.file_type().is_symlink() {

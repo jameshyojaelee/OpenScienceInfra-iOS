@@ -157,6 +157,7 @@ function LedgerStatus({ run }: { run: HubRun }) {
 
 function MethodsPanel({ run }: { run: HubRun }) {
   const methods = useMemo(() => attempt(() => generateMethodsParagraph(run)), [run]);
+  const ledgerBroken = useMemo(() => verifyLedgerChain(run.ledgerEvents).status === 'broken', [run.ledgerEvents]);
   const executed = run.ledgerEvents.filter((e) => e.status === 'executed').length;
   const left = run.ledgerEvents.length - executed;
   return (
@@ -174,7 +175,7 @@ function MethodsPanel({ run }: { run: HubRun }) {
             {left > 0 && ` ${left} refused or failed attempt${left === 1 ? ' is' : 's are'} left out.`}
           </p>
           {recipeWarnings(run).map((w) => <Notice key={w}>{w}</Notice>)}
-          <div><CopyButton text={methods.value} label="Copy Methods" testId="copy-methods" disabled={executed === 0} /></div>
+          <div><CopyButton text={methods.value} label="Copy Methods" testId="copy-methods" disabled={executed === 0 || ledgerBroken} /></div>
         </>
       )}
     </div>
@@ -183,15 +184,17 @@ function MethodsPanel({ run }: { run: HubRun }) {
 
 function RecipePanel({ run }: { run: HubRun }) {
   const recipe = useMemo(() => attempt(() => ({ yaml: generateOsiYaml(run), command: generateCliCommand(run) })), [run]);
+  const ledgerBroken = useMemo(() => verifyLedgerChain(run.ledgerEvents).status === 'broken', [run.ledgerEvents]);
   if (recipe.error !== null) return <p role="alert" data-testid="recipe-error" className="text-[13px] text-amber-200">{recipe.error}</p>;
   return (
     <div className="flex flex-col gap-3">
+      {ledgerBroken && <LedgerStatus run={run} />}
       <h3 className="flex items-center gap-2 text-[13px] font-semibold text-white"><FileText className="h-4 w-4 text-sky-300" aria-hidden="true" />osi.yaml</h3>
       <CodeBlock text={recipe.value.yaml} testId="osi-yaml" label="osi.yaml recipe" />
-      <div><CopyButton text={recipe.value.yaml} label="Copy osi.yaml" testId="copy-yaml" /></div>
+      <div><CopyButton text={recipe.value.yaml} label="Copy osi.yaml" testId="copy-yaml" disabled={ledgerBroken} /></div>
       <h3 className="mt-2 flex items-center gap-2 text-[13px] font-semibold text-white"><Terminal className="h-4 w-4 text-sky-300" aria-hidden="true" />Run it again</h3>
       <CodeBlock text={recipe.value.command} testId="cli-command" label="Command line" />
-      <div><CopyButton text={recipe.value.command} label="Copy command" testId="copy-cli" /></div>
+      <div><CopyButton text={recipe.value.command} label="Copy command" testId="copy-cli" disabled={ledgerBroken} /></div>
     </div>
   );
 }
@@ -201,6 +204,7 @@ function SharePanel({ run, onSavePackage }: Pick<RecipeShareDrawerProps, 'run' |
   const [rawWanted, setRawWanted] = useState(false);
   const [saved, setSaved] = useState<{ ok: boolean; text: string } | null>(null);
   const includeRawData = rawWanted && onSavePackage !== undefined;
+  const ledgerBroken = useMemo(() => verifyLedgerChain(run.ledgerEvents).status === 'broken', [run.ledgerEvents]);
   const pkg = useMemo(() => attempt(() => buildSharePackage(run, audience, { includeRawData })), [run, audience, includeRawData]);
   const rawHelp = useId();
   useEffect(() => setSaved(null), [pkg]);
@@ -208,6 +212,7 @@ function SharePanel({ run, onSavePackage }: Pick<RecipeShareDrawerProps, 'run' |
   if (pkg.error !== null) return <p role="alert" data-testid="share-error" className="text-[13px] text-amber-200">{pkg.error}</p>;
 
   const save = async () => {
+    if (ledgerBroken) return;
     const zip = zipTextFiles(pkg.value.files);
     try {
       if (onSavePackage) await onSavePackage(pkg.value, zip);
@@ -228,6 +233,7 @@ function SharePanel({ run, onSavePackage }: Pick<RecipeShareDrawerProps, 'run' |
   const script = pkg.value.files['compiled/submit.sh'];
   return (
     <div className="flex flex-col gap-3">
+      {ledgerBroken && <LedgerStatus run={run} />}
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-[13px] font-semibold text-white">Who is it for?</legend>
         {AUDIENCES.map((a) => (
@@ -279,8 +285,9 @@ function SharePanel({ run, onSavePackage }: Pick<RecipeShareDrawerProps, 'run' |
         <button
           type="button"
           data-testid="save-package"
+          disabled={ledgerBroken}
           onClick={() => void save()}
-          className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 text-[13.5px] font-semibold text-obsidian"
+          className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-4 text-[13.5px] font-semibold text-obsidian disabled:opacity-45"
         >
           <Download className="h-4 w-4" aria-hidden="true" />
           Download package
@@ -289,6 +296,7 @@ function SharePanel({ run, onSavePackage }: Pick<RecipeShareDrawerProps, 'run' |
           text={Object.entries(pkg.value.files).map(([path, body]) => `===== ${path} =====\n${body}`).join('\n')}
           label="Copy as text"
           testId="copy-package"
+          disabled={ledgerBroken}
         />
         {saved && <span role={saved.ok ? 'status' : 'alert'} className={`text-[13px] ${saved.ok ? 'text-emerald-300' : 'text-rose-300'}`}>{saved.text}</span>}
       </div>
@@ -296,11 +304,17 @@ function SharePanel({ run, onSavePackage }: Pick<RecipeShareDrawerProps, 'run' |
   );
 }
 
+const MAX_PULL_FILE_BYTES = 10 * 1024 * 1024;
+
 function PullPanel({ onOpenPulledRun }: Pick<RecipeShareDrawerProps, 'onOpenPulledRun'>) {
   const [json, setJson] = useState('');
   const [error, setError] = useState<string | null>(null);
   const load = async (file: File | undefined) => {
     if (!file) return;
+    if (typeof file.size === 'number' && file.size > MAX_PULL_FILE_BYTES) {
+      setError('This file is too large to be a contact sheet (10 MB max).');
+      return;
+    }
     try {
       setJson(await file.text());
       setError(null);

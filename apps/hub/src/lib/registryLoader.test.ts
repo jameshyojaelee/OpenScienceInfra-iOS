@@ -358,4 +358,50 @@ describe('loadVerifiedRegistry', () => {
       apps.map(({ id, version, platforms }) => ({ id, version, platforms }));
     expect(essentials(DEFAULT_R2_REGISTRY.apps)).toEqual(essentials(publicRegistry.apps));
   });
+
+  it('rejects duplicate app IDs, NaN storedTargetsVersion, invalid manifestSha256, and untrusted web bundle origins', async () => {
+    const dup = {
+      ...DEFAULT_R2_REGISTRY,
+      apps: [DEFAULT_R2_REGISTRY.apps[0]!, DEFAULT_R2_REGISTRY.apps[0]!],
+    };
+    expect(verifyRegistryCatalog(dup, { nowIso: NOW })).toMatchObject({
+      ok: false,
+      code: 'INVALID_SCHEMA',
+    });
+
+    expect(verifyRegistryCatalog(DEFAULT_R2_REGISTRY, { nowIso: NOW, storedTargetsVersion: Number.NaN })).toMatchObject({
+      ok: false,
+      code: 'ROLLBACK_REJECTED',
+    });
+
+    const badManifestSha = {
+      ...DEFAULT_R2_REGISTRY,
+      apps: [{ ...DEFAULT_R2_REGISTRY.apps[0]!, manifestSha256: 'not-64-hex' }],
+    };
+    expect(verifyRegistryCatalog(badManifestSha, { nowIso: NOW })).toMatchObject({
+      ok: false,
+      code: 'INVALID_SCHEMA',
+    });
+
+    const evilApp = {
+      ...DEFAULT_R2_REGISTRY.apps[0]!,
+      platforms: {
+        'web-r2': {
+          url: 'https://evil.example/sigcurve/index.html',
+          sizeBytes: 100,
+          sha256: 'a'.repeat(64),
+        },
+      },
+    };
+    expect(() => resolveStudioBundleUrl(evilApp)).toThrow(/Untrusted studio bundle origin/);
+
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+    const offlineLoaded = await loadVerifiedRegistry('/registry.json', {
+      nowIso: NOW,
+      fetchFn: fetchSpy,
+      strictOffline: true,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(offlineLoaded.source).toBe('default');
+  });
 });

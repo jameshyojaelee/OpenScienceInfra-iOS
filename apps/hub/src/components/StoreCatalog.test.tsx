@@ -295,4 +295,33 @@ describe('StoreCatalog on a native desktop host', () => {
     expect(alert.textContent).toContain('requires a signed registry');
     expect(alert.textContent).toContain('Bundled studios open directly offline');
   });
+
+  it('disables launching revoked apps and makes zero /registry.json network fetches when strictOffline is true', async () => {
+    const fetchSpy = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const onLaunchBundle = vi.fn();
+    const revokedRegistry = {
+      ...DEFAULT_R2_REGISTRY,
+      apps: DEFAULT_R2_REGISTRY.apps.map((a) => (a.id === 'sigcurve' ? { ...a, revoked: true } : a)),
+    };
+
+    const { unmount } = render(
+      <StoreCatalog
+        registry={revokedRegistry}
+        nowIso="2026-12-23T12:00:00Z"
+        strictOffline
+        onLaunchBundle={onLaunchBundle}
+      />,
+    );
+    const launchBtn = screen.getByTestId('store-launch-web-sigcurve') as HTMLButtonElement;
+    expect(launchBtn.disabled).toBe(true);
+    fireEvent.click(launchBtn);
+    expect(onLaunchBundle).not.toHaveBeenCalled();
+    unmount();
+
+    render(<StoreCatalog nowIso="2026-12-23T12:00:00Z" strictOffline />);
+    await act(async () => {});
+    expect(fetchSpy).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
 });

@@ -23,8 +23,9 @@ import {
   X,
 } from 'lucide-react';
 import { isOsiDesktopHost } from '../lib/platform';
+import { verifyHandoffProvenance } from '../lib/provenance';
 import { baseName, isRemoteUrl } from '../lib/routing';
-import { studioName, type HubRun } from '../lib/runs';
+import { isBlinded, studioName, type HubRun } from '../lib/runs';
 import { DISCIPLINE_LABEL, findStudio, hexToRgba, type StudioEntry } from '../lib/studios';
 import { formatBytes, type VaultFileView, type VaultGroup } from '../lib/vault';
 import { AUTO_UI_PACKS, type AutoUiPackSpec } from './AutoUiRenderer';
@@ -590,19 +591,20 @@ export function CommandPalette({
     }
 
     // 3. Active Runs (opening in Blinded Contact Sheet QC)
-    // Privacy invariant: NEVER index sample filenames or conditions while `run.blinded` is true.
+    // Privacy invariant: NEVER index sample filenames or conditions while `isBlinded(run)` is true.
     for (const run of runs) {
       const safeRunId = sanitizeDisplayText(run.runId, 80);
       if (!safeRunId) continue;
+      const runBlinded = isBlinded(run);
       const safeTitle = sanitizeDisplayText(run.title, 120) || safeRunId;
       const ownerName = sanitizeDisplayText(studioName(run.studioSlug), 60);
       const ownerStudio = findStudio(studios, run.studioSlug);
       const accent = sanitizeAccentHex(ownerStudio?.accentHex ?? '#60a5fa');
       const count = run.items.length;
       const subtitle = `${ownerName} · ${count} sample${count === 1 ? '' : 's'} · ${run.studyState}${
-        run.blinded ? ' · Blinded' : ''
+        runBlinded ? ' · Blinded' : ''
       }`;
-      const unblindedFileTokens = run.blinded
+      const unblindedFileTokens = runBlinded
         ? []
         : run.items.slice(0, 24).map((it) => sanitizeDisplayText(it.fileName, 80));
 
@@ -631,8 +633,9 @@ export function CommandPalette({
       });
     }
 
-    // 4. Handoff Inbox Items (`openHandoff`)
+    // 4. Handoff Inbox Items (`openHandoff`) — quarantine invalid/tampered digests
     for (const handoff of handoffs) {
+      if (verifyHandoffProvenance(handoff).status === 'invalid') continue;
       const safeId = sanitizeHandoffId(handoff.handoffId);
       const safeTo = sanitizeStudioSlug(handoff.toStudio);
       if (!safeId || !safeTo) continue;

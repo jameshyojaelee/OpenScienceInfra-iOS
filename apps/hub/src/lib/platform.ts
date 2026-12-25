@@ -7,7 +7,8 @@ import {
   type PickedFile,
 } from '@osi/mobile-kit';
 import { MOCK_HANDOFFS, MOCK_VAULT_FILES } from './mockData';
-import { baseName, extensionCandidates, type LaunchOptions } from './routing';
+import { baseName, extensionCandidates, routeFileToStudio, type LaunchOptions } from './routing';
+import { STUDIOS } from './studios';
 
 export type PlatformMode = 'native' | 'preview';
 
@@ -16,6 +17,13 @@ export interface OpenFileEvent {
   path: string;
   extension: string;
   targetStudio?: string | null;
+}
+
+/** Payload of desktop `osi:hub-navigation` emitted when an isolated studio window requests `osiapp://hub/{open,return}`. */
+export interface HubNavigationEvent {
+  kind: 'return' | 'open';
+  fromStudio: string;
+  url: string;
 }
 
 /**
@@ -36,6 +44,7 @@ export interface HubPlatform {
   haptic(style?: HapticStyle): void;
   onHandoffReceived(handler: () => void): () => void;
   onOpenFile(handler: (event: OpenFileEvent) => void): () => void;
+  onHubNavigation?(handler: (event: HubNavigationEvent) => void): () => void;
 }
 
 /** True only when a Tauri IPC `invoke` is reachable (the kit's own check is not exported). */
@@ -97,6 +106,34 @@ function subscribe<T>(eventName: string, handler: (payload: T) => void): () => v
   };
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 24_576;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(''));
+}
+
+function sanitizeImportedRelName(rawName: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = rawName.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_').replace(/^\.+/, '').trim();
+  return cleaned || 'import.bin';
+}
+
+async function importBrowserFilesIntoNativeVault(files: readonly File[]): Promise<PickedFile[]> {
+  const out: PickedFile[] = [];
+  for (const f of files) {
+    const safeName = sanitizeImportedRelName(f.name);
+    const matched = routeFileToStudio(safeName, STUDIOS);
+    const studioTarget = matched?.slug ?? 'handoff';
+    const relName = matched ? safeName : `Imports/${safeName}`;
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    out.push(await osiPlatform.vaultWriteBytes(studioTarget, relName, bytesToBase64(bytes)));
+  }
+  return out;
+}
+
 export function createNativePlatform(): HubPlatform {
   return {
     mode: 'native',
@@ -106,8 +143,32 @@ export function createNativePlatform(): HubPlatform {
       syncServiceWorkerStrictOffline(val);
       return val;
     },
-    pickFiles: async (extensions) => (await osiPlatform.pickFiles(extensions, true)) ?? [],
-    pickFolder: () => osiPlatform.pickFolder('hub-import'),
+    pickFiles: async (extensions) => {
+      try {
+        return (await osiPlatform.pickFiles(extensions, true)) ?? [];
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isOsiDesktopHost() && /not available on this platform/i.test(msg)) {
+          const accept = extensions.map((e) => `.${e.replace(/^\./, '')}`).join(',');
+          const picked = await browserPick({ directory: false, accept });
+          return importBrowserFilesIntoNativeVault(picked);
+        }
+        throw err;
+      }
+    },
+    pickFolder: async () => {
+      try {
+        return await osiPlatform.pickFolder('hub-import');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isOsiDesktopHost() && /not available on this platform/i.test(msg)) {
+          const picked = await browserPick({ directory: true });
+          const imported = await importBrowserFilesIntoNativeVault(picked);
+          return imported[0] ?? null;
+        }
+        throw err;
+      }
+    },
     listHandoffs: () => osiPlatform.listHandoffs(),
     vaultList: () => osiPlatform.vaultList(),
     vaultWriteBytes: (studioSlug, relativeName, bytesBase64) =>
@@ -117,6 +178,7 @@ export function createNativePlatform(): HubPlatform {
     },
     onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
     onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),
+    onHubNavigation: (handler) => subscribe<HubNavigationEvent>('osi:hub-navigation', handler),
   };
 }
 
@@ -221,6 +283,7 @@ export function createPreviewPlatform(): HubPlatform {
     haptic: () => {},
     onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
     onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),
+    onHubNavigation: (handler) => subscribe<HubNavigationEvent>('osi:hub-navigation', handler),
   };
 }
 

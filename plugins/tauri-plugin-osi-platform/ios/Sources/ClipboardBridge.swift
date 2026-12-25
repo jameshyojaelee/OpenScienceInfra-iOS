@@ -40,7 +40,12 @@ final class ClipboardBridge {
   }
 
   /// Replaces the general pasteboard contents with one multi-UTI item. Main thread only.
-  func write(item: [String: Any]) {
-    UIPasteboard.general.setItems([item], options: [:])
+  /// When `localOnly` is true (Strict Offline Mode), prevents Universal Clipboard / Handoff sync.
+  func write(item: [String: Any], localOnly: Bool = false) {
+    var options: [UIPasteboard.OptionsKey: Any] = [:]
+    if localOnly {
+      options[.localOnly] = true
+    }
+    UIPasteboard.general.setItems([item], options: options)
   }
 }

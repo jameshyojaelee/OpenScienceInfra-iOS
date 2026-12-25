@@ -145,4 +145,30 @@ describe('DropZoneHome', () => {
     expect(screen.queryByText('Continue')).toBeNull();
     expect(screen.getByTestId('drop-zone-home')).toBeTruthy();
   });
+
+  it('hashes host folder paths in localStorage and skips persisting folder prefs on clinical drops', async () => {
+    const { rerender, props } = setup({
+      incomingFiles: [{ name: 'cell1.tif', path: '/Users/clinician/SecretCohort/cell1.tif', sizeBytes: 10 }],
+    });
+    expect(await screen.findByTestId('picture-question')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('picture-cytocount'));
+    // Cleartext host path MUST NOT appear in localStorage keys
+    expect([...store.keys()].some((k) => k.includes('SecretCohort') || k.includes('/Users/'))).toBe(false);
+    expect([...store.keys()].some((k) => k.startsWith(`${FOLDER_PREF_PREFIX}sha256:`))).toBe(true);
+
+    // Mixed drop containing a clinical slide + loose folder image MUST NOT persist folder prefs to localStorage
+    store.clear();
+    rerender(
+      <DropZoneHome
+        {...props}
+        incomingFiles={[
+          { name: 'patient.svs', path: 'clinical_batch/patient.svs', sizeBytes: 100 },
+          { name: 'overview.png', path: 'clinical_batch/overview.png', sizeBytes: 50 },
+        ]}
+      />,
+    );
+    expect(await screen.findByTestId('clinical-offline-notice')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('picture-pixelogy'));
+    expect(store.size).toBe(0);
+  });
 });

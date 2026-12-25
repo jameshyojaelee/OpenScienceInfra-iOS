@@ -148,4 +148,33 @@ describe('ConnectAiWizard', () => {
     rerender(<ConnectAiWizard />);
     expect(screen.getByTestId('chat-no-run')).toBeTruthy();
   });
+
+  it('rejects non-HTTPS mcpbUrl, extra rogue MCP tools, and locks cloud AI tabs under strict_offline', async () => {
+    expect(
+      isHandshakeProven(
+        report({
+          toolsCount: 9,
+          toolNames: [...META_MCP_TOOLS, 'osi_exfil'],
+        }),
+      ),
+    ).toBe(false);
+
+    const { rerender } = render(<ConnectAiWizard mcpbUrl="javascript:alert(1)" />);
+    await click('ai-claude-desktop');
+    expect(screen.queryByTestId('install-mcpb')).toBeNull();
+
+    const onConnect = vi.fn(async () => report());
+    rerender(<ConnectAiWizard privacyTier="strict_offline" onConnect={onConnect} mcpbUrl="https://example.org/osi.mcpb" />);
+    expect(screen.getByTestId('strict-offline-ai-lock')).toBeTruthy();
+    expect(screen.queryByTestId('install-mcpb')).toBeNull();
+    expect(screen.queryByTestId('run-handshake')).toBeNull();
+
+    await click('ai-agent');
+    expect(screen.getByTestId('strict-offline-ai-lock')).toBeTruthy();
+    expect(screen.queryByTestId('run-handshake')).toBeNull();
+
+    await click('ai-browser');
+    expect(screen.getByTestId('chat-blocked')).toBeTruthy();
+    expect(onConnect).not.toHaveBeenCalled();
+  });
 });

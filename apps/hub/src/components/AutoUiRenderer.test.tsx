@@ -313,4 +313,48 @@ describe('AutoUiRenderer (Lane 3 Schema-Driven Auto-UI)', () => {
     expect(shownArgs()).toMatchObject({ sequence: 'AUGCGCUUGCGCAUGGCUAA' });
     expectNoResults();
   });
+
+  it('rejects shell/option injection in buildAutoUiCliCommand and enforces strict schema types', () => {
+    for (const badPack of ['lab-skills; rm -rf /', '-evil', 'pack$(id)', 'pack name', '']) {
+      expect(() => buildAutoUiCliCommand(badPack, { tool: 'cell_count', effect: 'compute' }, {})).toThrow(/Unsafe packId/);
+    }
+    for (const badTool of ['cell_count && whoami', '--help', 'tool`id`', 'tool\nid', '']) {
+      expect(() => buildAutoUiCliCommand('lab-skills', { tool: badTool, effect: 'compute' }, {})).toThrow(/Unsafe tool/);
+    }
+
+    const schema = {
+      type: 'object' as const,
+      additionalProperties: false as const,
+      required: ['count', 'plate_map', 'roi_lanes', 'bins'],
+      properties: {
+        count: { type: 'integer' as const, minimum: 1 },
+        flag: { type: 'boolean' as const },
+        plate_map: { type: 'object' as const, 'x-osi-widget': 'plate-map' as const },
+        roi_lanes: { type: 'object' as const, 'x-osi-widget': 'image-roi-lanes' as const },
+        bins: { type: 'array' as const, items: { type: 'integer' as const } },
+      },
+    };
+
+    // Boolean coerced to number, invalid well Z99, inverted lane xEndPx <= xStartPx, and non-integer array item MUST all fail
+    const errs = validateAutoUiPayload(schema, {
+      count: true,
+      flag: 'yes',
+      plate_map: { Z99: 'Sample' },
+      roi_lanes: {
+        calibration: { status: 'measured', um_per_px: 0.5 },
+        lanes: [{ id: 'L1', label: 'Lane 1', xStartPx: 80, xEndPx: 20, yStartPx: 0, yEndPx: 100 }],
+      },
+      bins: [1, 2.5],
+    });
+    expect(errs.map((e) => e.field)).toEqual(
+      expect.arrayContaining(['count', 'flag', 'plate_map', 'roi_lanes', 'bins']),
+    );
+  });
+
+  it('synchronizes active capability when initialCapabilityId prop changes dynamically', () => {
+    const { rerender } = render(<AutoUiRenderer packId="lab-skills" initialCapabilityId="qpcr-quant" />);
+    expect(screen.getByTestId('auto-ui-capability-qpcr-quant').getAttribute('aria-selected')).toBe('true');
+    rerender(<AutoUiRenderer packId="lab-skills" initialCapabilityId="cell-count" />);
+    expect(screen.getByTestId('auto-ui-capability-cell-count').getAttribute('aria-selected')).toBe('true');
+  });
 });

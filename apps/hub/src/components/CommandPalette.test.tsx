@@ -326,6 +326,20 @@ describe('<CommandPalette /> keyboard navigation, focus trap, and adversarial ha
         filePath: 'OSI-Vault/Handoff/evil.csv',
         createdAtIso: '2026-12-24T00:00:00.000Z',
       },
+      {
+        schemaVersion: 'osi-handoff-v2',
+        handoffId: '11111111-2222-4333-8444-555555555555',
+        fromStudio: 'pstash',
+        toStudio: 'figsmith',
+        payloadContract: 'osi.panel.svg/1',
+        mimeType: 'image/svg+xml',
+        label: 'Digest Mismatch SVG Handoff',
+        fileName: 'forged.svg',
+        filePath: 'OSI-Vault/Handoff/11111111-2222-4333-8444-555555555555/payload/forged.svg',
+        rawSha256: 'a'.repeat(64),
+        // Missing cleanSha256 -> verifyHandoffProvenance === 'invalid' -> quarantined!
+        createdAtIso: '2026-12-24T00:00:00.000Z',
+      },
     ];
 
     const groups = groupVaultFiles(maliciousVaultFiles, STUDIOS);
@@ -350,11 +364,12 @@ describe('<CommandPalette /> keyboard navigation, focus trap, and adversarial ha
       />,
     );
 
-    // Tampered traversal / javascript: / RLO-path entries were dropped completely
+    // Tampered traversal / javascript: / RLO-path / invalid-digest entries were dropped completely
     expect(screen.queryByText('passwd.dna')).toBeNull();
     expect(screen.queryByText('xss.fcs')).toBeNull();
     expect(screen.queryByText('rlo_path_rejected.gb')).toBeNull();
     expect(screen.queryByText('Tampered Handoff')).toBeNull();
+    expect(screen.queryByText('Digest Mismatch SVG Handoff')).toBeNull();
 
     // Valid vault file with XSS & RLO payload in display name is rendered as inert sanitized text (zero <img> tags)
     expect(container.querySelectorAll('img')).toHaveLength(0);
@@ -365,12 +380,49 @@ describe('<CommandPalette /> keyboard navigation, focus trap, and adversarial ha
     fireEvent.change(input, { target: { value: 'SecretTreatment_Donor09_KO' } });
     expect(screen.getByTestId('command-palette-empty')).toBeTruthy();
 
+    // Prematurely flipped `blinded: false` without `qcComplete: true` & confirmed design STILL stays blinded (`isBlinded(run)`)
+    const prematureUnblind = makeRun({ blinded: false, qcComplete: false });
+    rerender(
+      <CommandPalette
+        open={true}
+        onOpenChange={vi.fn()}
+        studios={STUDIOS}
+        runs={[prematureUnblind]}
+        vaultGroups={groups}
+        handoffs={tamperedHandoffs}
+        currentView="home"
+        strictOffline={false}
+        onLaunchStudio={vi.fn()}
+        onOpenAutoUiTool={vi.fn()}
+        onOpenRun={onOpenRun}
+        onOpenVaultFile={onOpenVaultFile}
+        onOpenHandoff={onOpenHandoff}
+        onSwitchView={vi.fn()}
+        onOpenConnectAi={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByTestId('command-palette-input'), {
+      target: { value: 'SecretTreatment_Donor09_KO' },
+    });
+    expect(screen.getByTestId('command-palette-empty')).toBeTruthy();
+
     // Searching by public run title DOES find the run
     fireEvent.change(input, { target: { value: 'CD8 Cytokine Panel' } });
     expect(screen.getByText('CD8 Cytokine Panel Batch 04')).toBeTruthy();
 
-    // Once unblinded (`blinded: false`), sample filenames become searchable
-    const unblindedRun = makeRun({ blinded: false, studyState: 'UNBLINDED' });
+    // Once genuinely unblinded (`blinded: false`, `qcComplete: true`, `design.source: 'user_confirmed'`), sample filenames become searchable
+    const unblindedRun = makeRun({
+      blinded: false,
+      qcComplete: true,
+      studyState: 'UNBLINDED',
+      design: {
+        schemaVersion: 'design.v1',
+        experimentalUnit: 'donor',
+        unitVsCondition: 'nested',
+        source: 'user_confirmed',
+        samples: [{ sampleId: 'S01', unitId: 'donor9', condition: 'KO', role: 'test' }],
+      },
+    });
     rerender(
       <CommandPalette
         open={true}

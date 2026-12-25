@@ -74,14 +74,23 @@
         return orig.apply(this, arguments);
       };
     };
-    try {
-      if (typeof window.history.replaceState === 'function') {
-        window.history.replaceState = guardHistory(window.history.replaceState);
-      }
-      if (typeof window.history.pushState === 'function') {
-        window.history.pushState = guardHistory(window.history.pushState);
-      }
-    } catch (_) {}
+    var histProto = typeof History !== 'undefined' && History.prototype ? History.prototype : null;
+    if (histProto && typeof histProto.replaceState === 'function') {
+      var lockedReplace = guardHistory(histProto.replaceState);
+      try { Object.defineProperty(histProto, 'replaceState', { value: lockedReplace, configurable: false, writable: false }); } catch (_) {}
+      try { Object.defineProperty(window.history, 'replaceState', { value: lockedReplace, configurable: false, writable: false }); } catch (_) { window.history.replaceState = lockedReplace; }
+    } else if (typeof window.history.replaceState === 'function') {
+      var fallbackReplace = guardHistory(window.history.replaceState);
+      try { Object.defineProperty(window.history, 'replaceState', { value: fallbackReplace, configurable: false, writable: false }); } catch (_) { window.history.replaceState = fallbackReplace; }
+    }
+    if (histProto && typeof histProto.pushState === 'function') {
+      var lockedPush = guardHistory(histProto.pushState);
+      try { Object.defineProperty(histProto, 'pushState', { value: lockedPush, configurable: false, writable: false }); } catch (_) {}
+      try { Object.defineProperty(window.history, 'pushState', { value: lockedPush, configurable: false, writable: false }); } catch (_) { window.history.pushState = lockedPush; }
+    } else if (typeof window.history.pushState === 'function') {
+      var fallbackPush = guardHistory(window.history.pushState);
+      try { Object.defineProperty(window.history, 'pushState', { value: fallbackPush, configurable: false, writable: false }); } catch (_) { window.history.pushState = fallbackPush; }
+    }
   }
 
   var params = new URLSearchParams(window.location.search || '');
@@ -136,7 +145,8 @@
       gff3: 'pstash', xdna: 'pstash', embl: 'pstash', sbol: 'pstash',
       fcs: 'flowcyto', lmd: 'flowcyto', wsp: 'flowcyto', flowcyto: 'flowcyto',
       tif: 'pixelogy', tiff: 'pixelogy', ome: 'pixelogy', czi: 'pixelogy', nd2: 'pixelogy',
-      lif: 'pixelogy', svs: 'pixelogy', qptiff: 'pixelogy', dcm: 'pixelogy', nii: 'pixelogy',
+      lif: 'pixelogy', oir: 'pixelogy', vsi: 'pixelogy', svs: 'pixelogy', scn: 'pixelogy',
+      ndpi: 'pixelogy', mrxs: 'pixelogy', qptiff: 'pixelogy', dcm: 'pixelogy', nii: 'pixelogy',
       png: 'pixelogy', jpg: 'pixelogy', jpeg: 'pixelogy', dng: 'pixelogy', heic: 'pixelogy', heif: 'pixelogy',
       chem: 'bondsmith', chemz: 'bondsmith', mol: 'bondsmith', sdf: 'bondsmith',
       cdxml: 'bondsmith', cdx: 'bondsmith', jdx: 'bondsmith', dx: 'bondsmith', fid: 'bondsmith',
@@ -388,113 +398,250 @@
     return true;
   }
 
+  var CLINICAL_EXT_MAP = {
+    svs: 1, scn: 1, ndpi: 1, mrxs: 1, dcm: 1, qptiff: 1, nii: 1,
+  };
+
+  var ALLOWED_PNG_CHUNKS = {
+    IHDR: 1, PLTE: 1, tRNS: 1, pHYs: 1, sRGB: 1, gAMA: 1, cHRM: 1, IDAT: 1, IEND: 1,
+  };
+
+  function stripPngMetadataBytes(bytes) {
+    var sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if (bytes.length < 33) throw new Error('Invalid PNG in SVG <image>');
+    for (var s = 0; s < 8; s++) {
+      if (bytes[s] !== sig[s]) throw new Error('Invalid PNG header in SVG <image>');
+    }
+    var dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var pos = 8;
+    var kept = [bytes.subarray(0, 8)];
+    var sawIhdr = false, sawIdat = false, sawIend = false;
+    while (pos + 12 <= bytes.length) {
+      var len = dv.getUint32(pos, false);
+      if (pos + 12 + len > bytes.length) throw new Error('Truncated PNG chunk in SVG <image>');
+      var type = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+      if (type === 'acTL') throw new Error('Animated APNG is not permitted in SVG <image>');
+      if (pos === 8 && type !== 'IHDR') throw new Error('PNG must begin with IHDR');
+      if (type === 'IHDR') sawIhdr = true;
+      if (type === 'IDAT') sawIdat = true;
+      if (ALLOWED_PNG_CHUNKS[type]) {
+        kept.push(bytes.subarray(pos, pos + 12 + len));
+      }
+      pos += 12 + len;
+      if (type === 'IEND') {
+        sawIend = true;
+        break;
+      }
+    }
+    if (!sawIhdr || !sawIdat || !sawIend || pos !== bytes.length) {
+      throw new Error('Malformed or trailing bytes in SVG PNG <image>');
+    }
+    var total = 0;
+    for (var k = 0; k < kept.length; k++) total += kept[k].length;
+    var out = new Uint8Array(total);
+    var off = 0;
+    for (var m = 0; m < kept.length; m++) {
+      out.set(kept[m], off);
+      off += kept[m].length;
+    }
+    return out;
+  }
+
+  function stripJpegMetadataBytes(bytes) {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+      throw new Error('Invalid JPEG in SVG <image>');
+    }
+    var kept = [bytes.subarray(0, 2)];
+    var pos = 2;
+    var sawEoi = false;
+    while (pos < bytes.length) {
+      if (bytes[pos] !== 0xff) throw new Error('Malformed JPEG marker in SVG <image>');
+      while (pos < bytes.length && bytes[pos] === 0xff) pos++;
+      if (pos >= bytes.length) throw new Error('Truncated JPEG marker');
+      var marker = bytes[pos++];
+      if (marker === 0xd9) {
+        kept.push(new Uint8Array([0xff, 0xd9]));
+        sawEoi = true;
+        break;
+      }
+      if (marker === 0xd8 || (marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) {
+        kept.push(new Uint8Array([0xff, marker]));
+        continue;
+      }
+      if (pos + 2 > bytes.length) throw new Error('Truncated JPEG segment length');
+      var segLen = (bytes[pos] << 8) | bytes[pos + 1];
+      if (segLen < 2 || pos + segLen > bytes.length) throw new Error('Invalid JPEG segment length');
+      var isExifOrComment = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
+      if (!isExifOrComment) {
+        var segOut = new Uint8Array(2 + segLen);
+        segOut[0] = 0xff;
+        segOut[1] = marker;
+        segOut.set(bytes.subarray(pos, pos + segLen), 2);
+        kept.push(segOut);
+      }
+      pos += segLen;
+      if (marker === 0xda) {
+        // Entropy-coded scan data runs until EOI (0xFF 0xD9)
+        var scanStart = pos;
+        var foundEoi = -1;
+        for (var i = pos; i + 1 < bytes.length; i++) {
+          if (bytes[i] === 0xff && bytes[i + 1] === 0xd9) {
+            foundEoi = i;
+            break;
+          }
+        }
+        if (foundEoi === -1 || foundEoi + 2 !== bytes.length) {
+          throw new Error('Malformed or trailing bytes after JPEG EOI');
+        }
+        kept.push(bytes.subarray(scanStart, foundEoi + 2));
+        sawEoi = true;
+        break;
+      }
+    }
+    if (!sawEoi) throw new Error('Unterminated JPEG in SVG <image>');
+    var total = 0;
+    for (var k = 0; k < kept.length; k++) total += kept[k].length;
+    var out = new Uint8Array(total);
+    var off = 0;
+    for (var m = 0; m < kept.length; m++) {
+      out.set(kept[m], off);
+      off += kept[m].length;
+    }
+    return out;
+  }
+
+  function sanitizeInlineRasterDataUri(rawHref) {
+    var compact = String(rawHref || '').replace(/\s+/g, '');
+    var m = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(compact);
+    if (!m) throw new Error('SVG image requires inline PNG/JPEG data URI');
+    var fmt = m[1];
+    var rawBytes = base64ToUint8(m[2]);
+    var stripped = fmt === 'png' ? stripPngMetadataBytes(rawBytes) : stripJpegMetadataBytes(rawBytes);
+    return 'data:image/' + fmt + ';base64,' + uint8ToBase64(stripped);
+  }
+
+  var MAX_USE_NODES = 1000000;
+
   async function sanitizeSvgForPwa(bytes) {
     var text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    if (text.indexOf('<!ENTITY') !== -1) {
-      throw new Error('SVG entities are not permitted');
+    if (/<!DOCTYPE|<!ENTITY/i.test(text)) {
+      throw new Error('SVG DOCTYPE / entities are not permitted');
+    }
+    if (typeof DOMParser === 'undefined') {
+      throw new Error('DOMParser is required for SVG firewall sanitization');
     }
     var hasRaster = false;
-    var clean = '';
-
-    if (typeof DOMParser !== 'undefined') {
-      var doc = new DOMParser().parseFromString(text, 'image/svg+xml');
-      var root = doc && doc.documentElement;
-      if (!root || root.localName !== 'svg' || doc.getElementsByTagName('parsererror').length > 0) {
-        throw new Error('Invalid or malformed SVG');
-      }
-      var keptIds = Object.create(null);
-      var dupIds = Object.create(null);
-      var collectIds = function (el, depth) {
-        if (depth > 128) throw new Error('SVG nesting depth exceeded');
-        var nm = el.localName;
-        if (nm !== 'a' && !SVG_ELEMENTS[nm]) return;
-        var idVal = el.getAttribute('id');
-        if (idVal && /^[A-Za-z0-9_.-]+$/.test(idVal)) {
-          if (keptIds[idVal]) dupIds[idVal] = el;
-          else keptIds[idVal] = el;
-        }
-        for (var c = 0; c < el.children.length; c++) collectIds(el.children[c], depth + 1);
-      };
-      collectIds(root, 0);
-
-      var emitNode = function (el, depth) {
-        if (depth > 128) throw new Error('SVG nesting depth exceeded');
-        var rawTag = el.localName;
-        var parentTag = el.parentElement ? el.parentElement.localName : '';
-        var tag = rawTag === 'a' ? ((parentTag === 'text' || parentTag === 'tspan') ? 'tspan' : 'g') : rawTag;
-        if (!SVG_ELEMENTS[tag]) {
-          if (SVG_UNSUPPORTED[rawTag] || !SVG_NON_VISUAL[rawTag]) {
-            throw new Error('SVG uses unsupported visual feature: ' + rawTag);
-          }
-          return '';
-        }
-        var hrefAttr = el.getAttribute('href') || el.getAttributeNS(XLINK_NS, 'href') || el.getAttribute('xlink:href') || '';
-        var outHref = null;
-        if (tag === 'image') {
-          var compact = hrefAttr.replace(/\s+/g, '');
-          if (/^data:image\/(png;base64,iVBORw0KGgo|jpeg;base64,\/9j\/)[A-Za-z0-9+/=]+$/.test(compact)) {
-            hasRaster = true;
-            outHref = compact;
-          } else {
-            throw new Error('SVG image requires inline PNG/JPEG data URI');
-          }
-        } else if (tag === 'use') {
-          var targetId = hrefAttr.charAt(0) === '#' ? hrefAttr.slice(1) : '';
-          var targetEl = targetId && !dupIds[targetId] ? keptIds[targetId] : null;
-          if (!targetEl || targetEl === el || targetEl.getElementsByTagName('use').length > 0) {
-            throw new Error('SVG <use> references missing, duplicate, or nested target');
-          }
-          outHref = '#' + targetId;
-        }
-        var buf = '<' + tag;
-        if (depth === 0) {
-          buf += ' xmlns="' + SVG_NS + '" xmlns:xlink="' + XLINK_NS + '"';
-        }
-        if (outHref) {
-          buf += ' xlink:href="' + xmlEsc(outHref) + '"';
-        }
-        for (var a = 0; a < el.attributes.length; a++) {
-          var attr = el.attributes[a];
-          var k = attr.name;
-          var v = attr.value;
-          if (k === 'xmlns' || k.indexOf('xmlns:') === 0 || k === 'href' || k === 'xlink:href') continue;
-          if (k.indexOf('on') === 0 || k === 'class' || k === 'role' || k.indexOf('data-') === 0 || k.indexOf('aria-') === 0) continue;
-          if (SVG_ATTRS[k] && safeSvgAttrVal(k, v)) {
-            buf += ' ' + k + '="' + xmlEsc(v) + '"';
-          }
-        }
-        buf += '>';
-        for (var n = 0; n < el.childNodes.length; n++) {
-          var child = el.childNodes[n];
-          if (child.nodeType === 1) {
-            buf += emitNode(child, depth + 1);
-          } else if (child.nodeType === 3 && (tag === 'text' || tag === 'tspan')) {
-            buf += xmlEsc(child.nodeValue || '');
-          }
-        }
-        buf += '</' + tag + '>';
-        return buf;
-      };
-      clean = emitNode(root, 0);
-    } else {
-      // Headless VM fallback without DOMParser: reject unsupported tags and strip non-visual blocks, comments, event handlers, and javascript: URIs.
-      if (!/<svg[\s>/]/i.test(text)) throw new Error('Invalid SVG root');
-      if (/<(switch|foreignObject|filter|mask|pattern|marker|symbol|textPath)\b/i.test(text)) {
-        throw new Error('SVG uses unsupported visual element');
-      }
-      if (/javascript\s*:/i.test(text)) {
-        throw new Error('Unsafe URI in SVG');
-      }
-      hasRaster = /<image\b[^>]*data:image\/(png|jpeg);base64,/i.test(text);
-      clean = text
-        .replace(/<\?xml[^>]*\?>/gi, '')
-        .replace(/<!--[\s\S]*?-->/g, '')
-        .replace(/<(script|metadata|title|desc|style|animate|animateTransform|animateMotion|animateColor|set|handler)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-        .replace(/<(script|metadata|title|desc|style|animate|animateTransform|animateMotion|animateColor|set|handler)\b[^>]*\/\s*>/gi, '')
-        .replace(/\s+on[a-zA-Z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g, '')
-        .trim();
-      if (!/^<svg\b/i.test(clean)) throw new Error('Invalid sanitized SVG');
+    var doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    var root = doc && doc.documentElement;
+    if (
+      !root ||
+      root.localName !== 'svg' ||
+      root.namespaceURI !== SVG_NS ||
+      doc.getElementsByTagName('parsererror').length > 0 ||
+      (typeof doc.getElementsByTagNameNS === 'function' && doc.getElementsByTagNameNS('*', 'parsererror').length > 0)
+    ) {
+      throw new Error('Invalid or malformed SVG');
     }
+    var keptIds = Object.create(null);
+    var dupIds = Object.create(null);
+    var nodeCounts = new WeakMap();
+    var collectIds = function (el, depth) {
+      if (depth > 128) throw new Error('SVG nesting depth exceeded');
+      if (el.namespaceURI !== SVG_NS) {
+        if (SVG_NON_VISUAL[el.localName]) return 0;
+        throw new Error('Foreign namespace element in SVG: ' + el.localName);
+      }
+      var nm = el.localName;
+      if (nm !== 'a' && !SVG_ELEMENTS[nm]) {
+        if (SVG_UNSUPPORTED[nm] || !SVG_NON_VISUAL[nm]) {
+          throw new Error('SVG uses unsupported visual feature: ' + nm);
+        }
+        return 0;
+      }
+      var idVal = el.getAttribute('id');
+      if (idVal && /^[A-Za-z0-9_.-]+$/.test(idVal)) {
+        if (keptIds[idVal]) dupIds[idVal] = el;
+        else keptIds[idVal] = el;
+      }
+      var count = 1;
+      for (var c = 0; c < el.children.length; c++) {
+        count += collectIds(el.children[c], depth + 1);
+      }
+      nodeCounts.set(el, count);
+      return count;
+    };
+    var totalExpandedNodes = collectIds(root, 0);
+    if (totalExpandedNodes > MAX_USE_NODES) {
+      throw new Error('SVG node count budget exceeded');
+    }
+
+    var emitNode = function (el, depth) {
+      if (depth > 128) throw new Error('SVG nesting depth exceeded');
+      var rawTag = el.localName;
+      if (el.namespaceURI !== SVG_NS) {
+        if (SVG_NON_VISUAL[rawTag]) return '';
+        throw new Error('Foreign namespace element in SVG: ' + rawTag);
+      }
+      var parentTag = el.parentElement ? el.parentElement.localName : '';
+      var tag = rawTag === 'a' ? ((parentTag === 'text' || parentTag === 'tspan') ? 'tspan' : 'g') : rawTag;
+      if (!SVG_ELEMENTS[tag]) {
+        if (SVG_UNSUPPORTED[rawTag] || !SVG_NON_VISUAL[rawTag]) {
+          throw new Error('SVG uses unsupported visual feature: ' + rawTag);
+        }
+        return '';
+      }
+      var hrefAttr = el.getAttribute('href') || el.getAttributeNS(XLINK_NS, 'href') || el.getAttribute('xlink:href') || '';
+      var outHref = null;
+      if (tag === 'image') {
+        outHref = sanitizeInlineRasterDataUri(hrefAttr);
+        hasRaster = true;
+      } else if (tag === 'use') {
+        var targetId = hrefAttr.charAt(0) === '#' ? hrefAttr.slice(1) : '';
+        var targetEl = targetId && !dupIds[targetId] ? keptIds[targetId] : null;
+        var hasNestedUse =
+          targetEl &&
+          (targetEl.getElementsByTagName('use').length > 0 ||
+            (typeof targetEl.getElementsByTagNameNS === 'function' &&
+              targetEl.getElementsByTagNameNS(SVG_NS, 'use').length > 0));
+        if (!targetEl || targetEl === el || targetEl.contains(el) || hasNestedUse) {
+          throw new Error('SVG <use> references missing, duplicate, cyclic, or nested target');
+        }
+        totalExpandedNodes += nodeCounts.get(targetEl) || 1;
+        if (totalExpandedNodes > MAX_USE_NODES) {
+          throw new Error('SVG <use> expansion exceeds node budget');
+        }
+        outHref = '#' + targetId;
+      }
+      var buf = '<' + tag;
+      if (depth === 0) {
+        buf += ' xmlns="' + SVG_NS + '" xmlns:xlink="' + XLINK_NS + '"';
+      }
+      if (outHref) {
+        buf += ' xlink:href="' + xmlEsc(outHref) + '"';
+      }
+      for (var a = 0; a < el.attributes.length; a++) {
+        var attr = el.attributes[a];
+        var k = attr.name;
+        var v = attr.value;
+        if (k === 'xmlns' || k.indexOf('xmlns:') === 0 || k === 'href' || k === 'xlink:href') continue;
+        if (k.indexOf('on') === 0 || k === 'class' || k === 'role' || k.indexOf('data-') === 0 || k.indexOf('aria-') === 0) continue;
+        if (SVG_ATTRS[k] && safeSvgAttrVal(k, v)) {
+          buf += ' ' + k + '="' + xmlEsc(v) + '"';
+        }
+      }
+      buf += '>';
+      for (var n = 0; n < el.childNodes.length; n++) {
+        var child = el.childNodes[n];
+        if (child.nodeType === 1) {
+          buf += emitNode(child, depth + 1);
+        } else if (child.nodeType === 3 && (tag === 'text' || tag === 'tspan')) {
+          buf += xmlEsc(child.nodeValue || '');
+        }
+      }
+      buf += '</' + tag + '>';
+      return buf;
+    };
+    var clean = emitNode(root, 0);
 
     var cleanBytes = new TextEncoder().encode(clean);
     var cleanSha256 = await sha256Hex(cleanBytes);
@@ -580,11 +727,16 @@
       throw new Error('Permission denied: untrusted caller cannot read Vault');
     }
     var ownPrefix = 'OSI-Vault/' + STUDIO_FOLDER[slug] + '/';
+    if (cleanPath.indexOf(ownPrefix) === 0) {
+      return cleanPath;
+    }
     if (
-      cleanPath.indexOf(ownPrefix) === 0 ||
       cleanPath.indexOf('OSI-Vault/Imports/') === 0 ||
       cleanPath.indexOf('OSI-Vault/Handoff/Imports/') === 0
     ) {
+      if (CLINICAL_EXT_MAP[extOf(cleanPath)] && slug !== 'pixelogy') {
+        throw new Error('Permission denied: studio ' + slug + ' cannot read clinical imaging files from Imports');
+      }
       return cleanPath;
     }
     var rel = cleanPath.slice('OSI-Vault/'.length).split('/');
@@ -599,16 +751,8 @@
         } catch (_) {}
       }
     }
-    if (rel[0] === 'Handoff' && rel[1] && rel[2] === 'payload') {
-      var ho = await idbGet(HANDOFF_STORE, rel[1]);
-      if (ho && ho.payload) {
-        var fromS = String(ho.payload.fromApp || ho.payload.fromStudio || '').toLowerCase();
-        var toS = String(ho.payload.toApp || ho.payload.toStudio || '').toLowerCase();
-        if (fromS === slug || toS === slug) {
-          return cleanPath;
-        }
-      }
-    }
+    // Note: `OSI-Vault/Handoff/<uuid>/payload/*` is intentionally blocked here so studios
+    // MUST go through `consume_handoff` (enforcing SVG firewall + digest verification).
     throw new Error('Permission denied: studio ' + slug + ' cannot read ' + cleanPath);
   }
 
@@ -813,6 +957,9 @@
       }
 
       case 'save_or_share_file': {
+        if (slug !== 'hub' && localStorage.getItem(OFFLINE_KEY) === '1') {
+          throw new Error('Permission denied: Strict Offline Mode blocks studio external export');
+        }
         var name = String(args.suggestedName || 'export.bin').replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/g, '_').replace(/^\.+/, '') || 'export.bin';
         var mime = args.mimeType || 'application/octet-stream';
         var bytes = base64ToUint8(args.bytesBase64 || '');
@@ -923,19 +1070,24 @@
 
       case 'write_clipboard_multi_uti': {
         var p = args.payload || {};
+        var safeClipSvg = null;
+        if (p.svgString) {
+          var cleanClip = await sanitizeSvgForPwa(new TextEncoder().encode(String(p.svgString)));
+          safeClipSvg = cleanClip.clean;
+        }
         if (navigator.clipboard && typeof ClipboardItem !== 'undefined' && p.pngBase64) {
           try {
             var pngBlob = new Blob([base64ToUint8(p.pngBase64)], { type: 'image/png' });
             var items = { 'image/png': pngBlob };
-            if (p.svgString || p.plainText) {
-              items['text/plain'] = new Blob([p.plainText || p.svgString], { type: 'text/plain' });
+            if (safeClipSvg || p.plainText) {
+              items['text/plain'] = new Blob([p.plainText || safeClipSvg], { type: 'text/plain' });
             }
             await navigator.clipboard.write([new ClipboardItem(items)]);
             return { ok: true };
           } catch (_) {}
         }
-        if (navigator.clipboard && (p.svgString || p.plainText)) {
-          await navigator.clipboard.writeText(p.plainText || p.svgString);
+        if (navigator.clipboard && (safeClipSvg || p.plainText)) {
+          await navigator.clipboard.writeText(p.plainText || safeClipSvg);
           return { ok: true };
         }
         return { ok: false };
@@ -943,8 +1095,9 @@
 
       case 'capture_lab_image': {
         if (slug !== 'hub' && slug !== 'pixelogy' && slug !== 'cytocount') {
-          throw new Error('Permission denied: studio ' + slug + ' cannot capture into Imaging');
+          throw new Error('Permission denied: studio ' + slug + ' cannot capture into Imaging or CellCounts');
         }
+        var captureTargetStudio = slug === 'cytocount' ? 'cytocount' : 'pixelogy';
         var captured = await pickViaInput({
           multiple: false,
           accept: 'image/*',
@@ -953,7 +1106,7 @@
         if (!captured.length) return null;
         var imgFile = captured[0];
         var imgBytes = new Uint8Array(await imgFile.arrayBuffer());
-        var stored = await storePickedFile(imgFile, 'pixelogy');
+        var stored = await storePickedFile(imgFile, captureTargetStudio);
         var dims = { width: 0, height: 0 };
         try {
           var bmp = await createImageBitmap(imgFile);
@@ -1011,6 +1164,17 @@
         }
         if (isSvgHandoffMedia(null, hMime, rawFileName) && hContract.indexOf('osi.panel.svg') !== 0) {
           throw new Error('SVG payload requires osi.panel.svg/1 or osi.panel.svg-raster/1');
+        }
+        if (hContract.indexOf('osi.panel.svg') === 0 && !isSvgHandoffMedia(null, hMime, rawFileName)) {
+          throw new Error('osi.panel.svg* payloadContract requires image/svg+xml MIME or .svg fileName');
+        }
+        var rawLabel = String(inp.label || rawFileName || 'Handoff');
+        if (
+          rawLabel.length > 512 ||
+          /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(rawLabel) ||
+          /file:\/\/|(?:^|[^A-Za-z])[A-Za-z]:[\\/]|^\\\\|\/(?:users|var|private|home|tmp|etc|volumes|mnt|opt|gpfs|scratch)\//i.test(rawLabel.trim())
+        ) {
+          throw new Error('Invalid handoff label (control characters or host file paths are prohibited)');
         }
 
         var cleanSha256 = undefined;
@@ -1084,8 +1248,14 @@
           payload: payload,
           rawBytesBase64: uint8ToBase64(hBytes),
           bytesBase64: storedBase64,
+          receipts: {},
         });
-        broadcastEvent('osi:handoff-received', payload);
+        broadcastEvent('osi:handoff-received', {
+          handoffId: id,
+          fromStudio: fromSlug,
+          toStudio: toSlug,
+          mimeType: hMime,
+        });
         return payload;
       }
 
@@ -1096,26 +1266,50 @@
         if (slug !== 'hub' && toTarget !== slug) {
           throw new Error('Permission denied: handoff is addressed to ' + toTarget + ', not ' + slug);
         }
+        var rawPayloadBytes = base64ToUint8(found.rawBytesBase64 || found.bytesBase64 || '');
+        if (typeof found.payload.sizeBytes === 'number' && rawPayloadBytes.byteLength !== found.payload.sizeBytes) {
+          throw new Error('Handoff payload sizeBytes mismatch');
+        }
+        if (found.payload.rawSha256) {
+          var actualRawSha = await sha256Hex(rawPayloadBytes);
+          if (actualRawSha !== String(found.payload.rawSha256).toLowerCase()) {
+            throw new Error('Handoff rawSha256 verification failed');
+          }
+        }
         var outB64 = found.bytesBase64;
         if (isSvgHandoffMedia(found.payload.payloadContract, found.payload.mimeType, found.payload.fileName)) {
-          var srcBytes = base64ToUint8(found.rawBytesBase64 || found.bytesBase64 || '');
-          var resanitized = await sanitizeSvgForPwa(srcBytes);
-          if (found.payload.cleanSha256 && found.payload.cleanSha256 !== resanitized.cleanSha256) {
+          var isV2Handoff = found.payload.schemaVersion === 'osi-handoff-v2' || found.payload.protocol === 'osi-handoff-v2';
+          if (isV2Handoff && !found.payload.cleanSha256) {
+            throw new Error('osi-handoff-v2 SVG handoff is missing cleanSha256');
+          }
+          var resanitized = await sanitizeSvgForPwa(rawPayloadBytes);
+          if (found.payload.cleanSha256 && String(found.payload.cleanSha256).toLowerCase() !== resanitized.cleanSha256) {
             throw new Error('Handoff SVG cleanSha256 verification failed');
           }
           outB64 = uint8ToBase64(resanitized.cleanBytes);
         }
-        if (!found.payload.consumedAtIso) {
-          var stamped = Object.assign({}, found.payload, { consumedAtIso: new Date().toISOString() });
+        var receipts = (found.receipts && typeof found.receipts === 'object') ? Object.assign({}, found.receipts) : {};
+        var existingConsumedAt = (receipts[toTarget] && receipts[toTarget].consumedAtIso) || found.payload.consumedAtIso || null;
+        if (slug === toTarget && !existingConsumedAt) {
+          var consumedTs = new Date().toISOString();
+          receipts[toTarget] = {
+            handoffId: found.handoffId,
+            consumer: toTarget,
+            consumedAtIso: consumedTs,
+          };
           await idbPut(HANDOFF_STORE, {
             handoffId: found.handoffId,
-            payload: stamped,
+            payload: found.payload,
             rawBytesBase64: found.rawBytesBase64,
             bytesBase64: outB64,
+            receipts: receipts,
           });
-          return { payload: stamped, bytesBase64: outB64 };
+          existingConsumedAt = consumedTs;
         }
-        return { payload: found.payload, bytesBase64: outB64 };
+        var responsePayload = existingConsumedAt
+          ? Object.assign({}, found.payload, { consumedAtIso: existingConsumedAt })
+          : found.payload;
+        return { payload: responsePayload, bytesBase64: outB64 };
       }
 
       case 'list_handoffs': {
@@ -1125,7 +1319,14 @@
         }
         var list = await idbGetAll(HANDOFF_STORE);
         return list
-          .map(function (r) { return r.payload; })
+          .map(function (r) {
+            if (!r || !r.payload) return null;
+            var hToKey = String(r.payload.toApp || r.payload.toStudio || '').toLowerCase();
+            var recTs = r.receipts && r.receipts[hToKey] && r.receipts[hToKey].consumedAtIso;
+            return recTs && !r.payload.consumedAtIso
+              ? Object.assign({}, r.payload, { consumedAtIso: recTs })
+              : r.payload;
+          })
           .filter(function (h) {
             if (!h) return false;
             var hTo = String(h.toStudio || h.toApp || '').toLowerCase();
@@ -1408,6 +1609,14 @@
     vaultRoot: 'OSI-Vault',
     safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
     applePencilConnected: isPad,
+    capabilities: Object.freeze({
+      isolatedWindow: false,
+      nativeSidecars: false,
+      uvPython: false,
+      r2LazyBundles: true,
+      strictOfflineEnforced: localStorage.getItem(OFFLINE_KEY) === '1',
+      customProtocol: 'https',
+    }),
     pendingOpenFile: params.get('file'),
     pendingHandoffId: params.get('handoff'),
     pendingRunId: params.get('run'),

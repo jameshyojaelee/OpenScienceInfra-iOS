@@ -56,28 +56,64 @@ async function describeFile(file: File, path?: string): Promise<DroppedFile> {
   return { name: file.name, sizeBytes: file.size, header: await readHeader(file), ...(known ? { path: known } : {}) };
 }
 
-/** Walks dropped folders. Entries must be taken from the event before the first `await`. */
+const MAX_DROP_DEPTH = 12;
+const MAX_DROP_FILES = 2_000;
+const HEADER_READ_CONCURRENCY = 16;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      results[idx] = await worker(items[idx]!, idx);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+/** Walks dropped folders with hard depth, file-count, and header-read concurrency bounds. */
 async function filesFromDrop(transfer: DataTransfer): Promise<DroppedFile[]> {
-  const loose = [...transfer.files];
+  const loose = [...transfer.files].slice(0, MAX_DROP_FILES);
   const entries = [...(transfer.items ?? [])]
     .map((item) => (typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null))
     .filter((e): e is FileSystemEntry => e !== null);
-  if (!entries.some((e) => e.isDirectory)) return Promise.all(loose.map((f) => describeFile(f)));
-  const walk = async (entry: FileSystemEntry): Promise<DroppedFile[]> => {
+  if (!entries.some((e) => e.isDirectory)) {
+    return mapWithConcurrency(loose, HEADER_READ_CONCURRENCY, (f) => describeFile(f));
+  }
+  const collected: Array<{ file: File; path: string }> = [];
+  const walk = async (entry: FileSystemEntry, depth: number): Promise<void> => {
+    if (collected.length >= MAX_DROP_FILES || depth > MAX_DROP_DEPTH) return;
     if (entry.isFile) {
       const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
-      return [await describeFile(file, entry.fullPath.replace(/^\//, ''))];
+      if (collected.length < MAX_DROP_FILES) {
+        collected.push({ file, path: entry.fullPath.replace(/^\//, '') });
+      }
+      return;
     }
     const reader = (entry as FileSystemDirectoryEntry).createReader();
-    const found: DroppedFile[] = [];
     // readEntries returns at most about 100 entries per call.
     for (;;) {
+      if (collected.length >= MAX_DROP_FILES) return;
       const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
-      if (batch.length === 0) return found;
-      for (const child of batch) if (!child.name.startsWith('.')) found.push(...(await walk(child)));
+      if (batch.length === 0) return;
+      for (const child of batch) {
+        if (collected.length >= MAX_DROP_FILES) return;
+        if (!child.name.startsWith('.')) await walk(child, depth + 1);
+      }
     }
   };
-  return (await Promise.all(entries.map(walk))).flat();
+  for (const entry of entries) {
+    if (collected.length >= MAX_DROP_FILES) break;
+    await walk(entry, 0);
+  }
+  return mapWithConcurrency(collected, HEADER_READ_CONCURRENCY, ({ file, path }) => describeFile(file, path));
 }
 
 const STATE_STYLE: Record<StudyState, string> = {
@@ -171,7 +207,11 @@ export function DropZoneHome({
 
   const answer = (choice: PictureKind) => {
     if (!inspection?.question) return;
-    if (remember && inspection.question.folderKey !== null) saveFolderPref(inspection.question.folderKey, choice, localStore());
+    if (remember && !inspection.clinicalStrictOffline && inspection.question.folderKey !== null) {
+      const key = inspection.question.folderKey;
+      const isHostPath = /[\\/:]/.test(key);
+      saveFolderPref(key, choice, localStore(), { hashKey: isHostPath });
+    }
     setInspection(answerPictureQuestion(inspection, choice));
     setRemember(true);
   };
@@ -256,9 +296,9 @@ export function DropZoneHome({
               className="sr-only"
               {...(i === 1 ? { webkitdirectory: '' } : {})}
               onChange={(e) => {
-                const files = [...(e.target.files ?? [])];
+                const files = [...(e.target.files ?? [])].slice(0, MAX_DROP_FILES);
                 e.target.value = '';
-                void inspect(Promise.all(files.map((f) => describeFile(f))));
+                void inspect(mapWithConcurrency(files, HEADER_READ_CONCURRENCY, (f) => describeFile(f)));
               }}
             />
           ))}

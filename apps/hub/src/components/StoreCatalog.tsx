@@ -71,6 +71,7 @@ export interface StoreCatalogProps {
   storedTargetsVersion?: number;
   nowIso?: string;
   r2Reachable?: boolean;
+  strictOffline?: boolean;
   onOpenAutoUi?: (app: RegistryAppEntry) => void;
   onOpenInContactSheet?: (result: AutoUiRunResult) => void;
   onLaunchBundle?: (app: RegistryAppEntry, url: string) => void;
@@ -93,12 +94,19 @@ const DISCIPLINE_LABELS: Readonly<Record<StoreDisciplineFilter, string>> = {
   analysis: 'Analysis',
 };
 
+function sanitizeStoreAccentHex(raw: string | undefined): string {
+  if (!raw) return '#60a5fa';
+  const trimmed = raw.trim();
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed) ? trimmed : '#60a5fa';
+}
+
 export function StoreCatalog({
   registry: registryProp,
   trustedKeys,
   storedTargetsVersion = DEFAULT_R2_REGISTRY.signing.targetsVersion,
   nowIso,
   r2Reachable = true,
+  strictOffline = false,
   onOpenAutoUi,
   onOpenInContactSheet,
   onLaunchBundle,
@@ -130,7 +138,7 @@ export function StoreCatalog({
       if (registryProp) {
         return { registry: registryProp, verification: await verifySignedRegistry(registryProp, options) };
       }
-      const loaded = await loadVerifiedRegistry('/registry.json', options);
+      const loaded = await loadVerifiedRegistry('/registry.json', { ...options, strictOffline });
       if (loaded.source === 'default' && loaded.verification.ok) return null;
       return { registry: loaded.registry, verification: loaded.verification };
     };
@@ -143,7 +151,7 @@ export function StoreCatalog({
     return () => {
       cancelled = true;
     };
-  }, [registryProp, trustedKeys, storedTargetsVersion, nowIso]);
+  }, [registryProp, trustedKeys, storedTargetsVersion, nowIso, strictOffline]);
 
   const refreshDesktopApps = useCallback(async () => {
     const { apps, broken } = await osiStore.listInstalled();
@@ -249,8 +257,16 @@ export function StoreCatalog({
     await refreshDesktopApps();
   };
 
-  const handleDesktopInstall = (app: RegistryAppEntry) =>
-    runDesktop(app, `Could not install ${getAppDisplayName(app)}`, async () => {
+  const handleDesktopInstall = (app: RegistryAppEntry) => {
+    if (app.revoked) {
+      setActionAlert({
+        code: 'APP_REVOKED',
+        title: `${getAppDisplayName(app)} is revoked (APP_REVOKED)`,
+        message: `App "${app.id}" is marked as revoked in the registry and cannot be installed.`,
+      });
+      return Promise.resolve();
+    }
+    return runDesktop(app, `Could not install ${getAppDisplayName(app)}`, async () => {
       const preview = await osiStore.previewPermissionDiff(app.id, app.version);
       if (preview.requiresConsent || preview.reasons.length > 0) {
         setPendingReconsent({
@@ -263,6 +279,7 @@ export function StoreCatalog({
       }
       await installOnDesktop(app, preview);
     });
+  };
 
   const handleDesktopRollback = (app: RegistryAppEntry) =>
     runDesktop(app, `Could not roll back ${getAppDisplayName(app)}`, async () => {
@@ -280,6 +297,14 @@ export function StoreCatalog({
   };
 
   const handleOpenAutoUi = (app: RegistryAppEntry) => {
+    if (app.revoked) {
+      setActionAlert({
+        code: 'APP_REVOKED',
+        title: `${getAppDisplayName(app)} is revoked (APP_REVOKED)`,
+        message: `App "${app.id}" is marked as revoked in the registry and cannot be launched.`,
+      });
+      return;
+    }
     if (onOpenAutoUi) {
       onOpenAutoUi(app);
     }
@@ -418,8 +443,17 @@ export function StoreCatalog({
           const busy = busyAppId === app.id;
           const displayName = getAppDisplayName(app);
           const matchedStudio = findStudio(STUDIOS, app.id);
-          const accent = matchedStudio?.accentHex ?? app.accentHex ?? '#60a5fa';
-          const resolution = resolveStudioBundleUrl(app, { registry, r2Reachable });
+          const accent = sanitizeStoreAccentHex(matchedStudio?.accentHex ?? app.accentHex);
+          const isRevoked = Boolean(app.revoked);
+          let resolution: { url: string; desktopDeepLink: string };
+          try {
+            resolution = resolveStudioBundleUrl(app, { registry, r2Reachable });
+          } catch {
+            resolution = {
+              url: '',
+              desktopDeepLink: `openscienceinfra://open?studio=${encodeURIComponent(app.id)}`,
+            };
+          }
           const hasAutoUi = lane === 'tier-2' || AUTO_UI_PACKS.some((p) => p.id === app.id);
           const canOpenBundledDesktop = Boolean(mode === 'desktop' && matchedStudio?.bundled && onLaunchBundle);
           const canOpenDesktopAutoUi = Boolean(mode === 'desktop' && hasAutoUi && onOpenAutoUi);
@@ -503,18 +537,20 @@ export function StoreCatalog({
                       <button
                         type="button"
                         data-testid={`store-launch-desktop-${app.id}`}
-                        disabled={busyAppId !== null}
-                        onClick={() => onLaunchBundle(app, resolution.url)}
+                        disabled={busyAppId !== null || isRevoked}
+                        onClick={() => {
+                          if (!isRevoked) onLaunchBundle(app, resolution.url);
+                        }}
                         className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09] disabled:opacity-50"
                       >
-                        <span>Open</span>
+                        <span>{isRevoked ? 'Revoked' : 'Open'}</span>
                         <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
                       </button>
                       {installed && installed.version !== app.version && (
                         <button
                           type="button"
                           data-testid={`store-install-${app.id}`}
-                          disabled={busyAppId !== null}
+                          disabled={busyAppId !== null || isRevoked}
                           onClick={() => void handleDesktopInstall(app)}
                           className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white px-3 text-[12.5px] font-semibold text-obsidian disabled:opacity-50"
                         >
@@ -539,10 +575,11 @@ export function StoreCatalog({
                     <button
                       type="button"
                       data-testid={`store-open-autoui-${app.id}`}
+                      disabled={isRevoked}
                       onClick={() => handleOpenAutoUi(app)}
-                      className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09]"
+                      className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09] disabled:opacity-50"
                     >
-                      <span>Open Tool</span>
+                      <span>{isRevoked ? 'Revoked' : 'Open Tool'}</span>
                       <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
                     </button>
                   ) : (
@@ -550,18 +587,20 @@ export function StoreCatalog({
                       <button
                         type="button"
                         data-testid={`store-install-${app.id}`}
-                        disabled={busyAppId !== null}
+                        disabled={busyAppId !== null || isRevoked}
                         onClick={() => void handleDesktopInstall(app)}
                         className="press-scale inline-flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 text-[13px] font-semibold text-obsidian disabled:opacity-50"
                       >
                         <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                        {busy
-                          ? 'Installing…'
-                          : installed && installed.version !== app.version
-                            ? `Update to v${app.version}`
-                            : installed
-                              ? 'Reinstall'
-                              : 'Install'}
+                        {isRevoked
+                          ? 'Revoked'
+                          : busy
+                            ? 'Installing…'
+                            : installed && installed.version !== app.version
+                              ? `Update to v${app.version}`
+                              : installed
+                                ? 'Reinstall'
+                                : 'Install'}
                       </button>
                       {installed?.previousVersion && (
                         <button
@@ -579,8 +618,9 @@ export function StoreCatalog({
                         <button
                           type="button"
                           data-testid={`store-open-autoui-${app.id}`}
+                          disabled={isRevoked}
                           onClick={() => handleOpenAutoUi(app)}
-                          className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink hover:border-white/25 hover:text-white"
+                          className="press-scale inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-3 text-[12.5px] font-medium text-ink hover:border-white/25 hover:text-white disabled:opacity-50"
                         >
                           <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
                           Open
@@ -594,20 +634,24 @@ export function StoreCatalog({
                       <button
                         type="button"
                         data-testid={`store-launch-web-${app.id}`}
-                        onClick={() => onLaunchBundle(app, resolution.url)}
-                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09]"
+                        disabled={isRevoked || !resolution.url}
+                        onClick={() => {
+                          if (!isRevoked && resolution.url) onLaunchBundle(app, resolution.url);
+                        }}
+                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09] disabled:opacity-50"
                       >
-                        <span>Open</span>
+                        <span>{isRevoked ? 'Revoked' : 'Open'}</span>
                         <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
                       </button>
                     ) : hasAutoUi ? (
                       <button
                         type="button"
                         data-testid={`store-open-autoui-${app.id}`}
+                        disabled={isRevoked}
                         onClick={() => handleOpenAutoUi(app)}
-                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09]"
+                        className="press-scale flex min-h-10 flex-1 items-center justify-between rounded-xl border border-white/[0.1] bg-white/[0.04] px-3.5 text-[13px] font-medium text-white hover:border-white/[0.22] hover:bg-white/[0.09] disabled:opacity-50"
                       >
-                        <span>Open Tool</span>
+                        <span>{isRevoked ? 'Revoked' : 'Open Tool'}</span>
                         <ArrowUpRight className="h-4 w-4 text-muted group-hover:text-white" aria-hidden="true" />
                       </button>
                     ) : null}
@@ -634,6 +678,7 @@ export function StoreCatalog({
       {activeAutoUiPackId && (
         <div data-testid="store-inline-autoui">
           <AutoUiRenderer
+            key={activeAutoUiPackId}
             packId={activeAutoUiPackId}
             onOpenInContactSheet={onOpenInContactSheet}
             onClose={() => setActiveAutoUiPackId(null)}

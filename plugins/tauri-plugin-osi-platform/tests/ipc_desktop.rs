@@ -346,4 +346,55 @@ fn commands_round_trip_through_ipc() {
     )
     .expect("cytocount vault write");
     assert!(cyto_write["path"].as_str().unwrap().contains("CellCounts"));
+
+    // Studio get_system_info redacts host OS vault path to "OSI-Vault", and studio share sheet is
+    // refused under Strict Offline Mode before hitting UIKit/desktop share backend.
+    let studio_info = invoke(&studio_win, "get_system_info", json!({})).unwrap();
+    assert_eq!(studio_info["vaultRoot"], "OSI-Vault");
+    let studio_share_blocked = invoke(
+        &studio_win,
+        "save_or_share_file",
+        json!({"suggestedName": "leak.csv", "bytesBase64": b64.encode("a"), "mimeType": "text/csv", "anchorRect": null}),
+    )
+    .unwrap_err();
+    assert!(
+        studio_share_blocked
+            .as_str()
+            .unwrap()
+            .contains("permission denied"),
+        "expected strict-offline studio share denial, got: {studio_share_blocked}"
+    );
+
+    // Hub `consume_handoff` above did NOT forge `receipts/figsmith.json`; raw `vault_read_bytes` on
+    // `Handoff/<id>/payload/map.svg` is blocked even for `studio-figsmith`, while `consume_handoff`
+    // by `studio-figsmith` succeeds and stamps `consumedAtIso`.
+    assert!(consumed["payload"]["consumedAtIso"].is_null());
+    app.add_capability(
+        tauri::ipc::CapabilityBuilder::new("studio-figsmith-test")
+            .window("studio-figsmith")
+            .permission("osi-platform:default"),
+    )
+    .unwrap();
+    let figsmith_win = WebviewWindowBuilder::new(
+        &app,
+        "studio-figsmith",
+        tauri::WebviewUrl::App("studios/figsmith/index.html".into()),
+    )
+    .build()
+    .unwrap();
+    let raw_handoff_read = invoke(
+        &figsmith_win,
+        "vault_read_bytes",
+        json!({"path": handoff["filePath"]}),
+    )
+    .unwrap_err();
+    assert!(
+        raw_handoff_read
+            .as_str()
+            .unwrap()
+            .contains("permission denied"),
+        "studio raw read of Handoff/<id>/payload/* must be denied: {raw_handoff_read}"
+    );
+    let fig_consumed = invoke(&figsmith_win, "consume_handoff", json!({"handoffId": id})).unwrap();
+    assert!(fig_consumed["payload"]["consumedAtIso"].is_string());
 }

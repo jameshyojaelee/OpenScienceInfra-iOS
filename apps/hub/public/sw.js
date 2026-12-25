@@ -9,6 +9,7 @@
  */
 
 const CACHE_NAME = 'osi-pwa-v10';
+const STATE_CACHE_NAME = 'osi-internal-state-v1';
 const R2_BUNDLE_CACHE_NAME = 'osi-r2-bundles-v1';
 const CHUNK_CACHE_NAME = 'osi-chunks-v1';
 const R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
@@ -16,11 +17,28 @@ const STRICT_OFFLINE_STATE_PATH = '/__osi_state__/strict-offline';
 
 let strictOfflineMemo = null;
 
+function isAuthenticatedHubClient(source) {
+  try {
+    const rawUrl = source && typeof source.url === 'string' ? source.url : '';
+    if (!rawUrl) return false;
+    const u = new URL(rawUrl);
+    if (u.origin !== self.location.origin) return false;
+    const p = decodeURIComponent(u.pathname || '/');
+    return p === '/' || p.toLowerCase() === '/index.html';
+  } catch {
+    return false;
+  }
+}
+
 async function isStrictOffline() {
   if (typeof strictOfflineMemo === 'boolean') return strictOfflineMemo;
   try {
-    const cache = await caches.open(CACHE_NAME);
-    const res = await cache.match(STRICT_OFFLINE_STATE_PATH);
+    const stateCache = await caches.open(STATE_CACHE_NAME);
+    let res = await stateCache.match(STRICT_OFFLINE_STATE_PATH);
+    if (!res) {
+      const legacyCache = await caches.open(CACHE_NAME);
+      res = await legacyCache.match(STRICT_OFFLINE_STATE_PATH);
+    }
     if (res) {
       const txt = await res.text();
       strictOfflineMemo = txt.trim() === '1';
@@ -36,7 +54,7 @@ async function isStrictOffline() {
 async function setStrictOfflineState(enabled) {
   strictOfflineMemo = Boolean(enabled);
   try {
-    const cache = await caches.open(CACHE_NAME);
+    const cache = await caches.open(STATE_CACHE_NAME);
     await cache.put(
       STRICT_OFFLINE_STATE_PATH,
       new Response(strictOfflineMemo ? '1' : '0', {
@@ -60,6 +78,7 @@ function strictOfflineBlockedResponse() {
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (data && data.type === 'OSI_SET_STRICT_OFFLINE') {
+    if (!isAuthenticatedHubClient(event.source)) return;
     event.waitUntil(setStrictOfflineState(Boolean(data.enabled)));
   }
 });
@@ -99,14 +118,17 @@ function canonicalizeHtmlUrl(rawUrl) {
  * Reconstruct a clean, non-redirected Response before returning or caching.
  */
 async function cleanResponse(response) {
-  if (!response) return response;
-  if (!response.redirected && response.type !== 'opaqueredirect') {
+  if (!response) return Response.error();
+  if (response.type === 'opaqueredirect' || response.type === 'opaque' || response.status === 0) {
+    return Response.error();
+  }
+  if (!response.redirected) {
     return response;
   }
   const body = await response.arrayBuffer();
   const headers = new Headers(response.headers);
   return new Response(body, {
-    status: response.status || 200,
+    status: response.status,
     statusText: response.statusText || 'OK',
     headers,
   });
@@ -128,7 +150,17 @@ async function getChunkManifestIfNeeded() {
       return hasEntries ? manifest : null;
     }
     chunkManifestPromise = fetch('/chunk-manifest.json', { cache: 'no-cache', redirect: 'follow' })
-      .then((res) => (res.ok ? res.json() : {}))
+      .then(async (res) => {
+        if (!res.ok) return {};
+        const clean = await cleanResponse(res.clone());
+        if (clean.status === 200) {
+          caches
+            .open(CACHE_NAME)
+            .then((c) => c.put('/chunk-manifest.json', clean))
+            .catch(() => {});
+        }
+        return res.json();
+      })
       .then((manifest) => {
         const hasEntries =
           manifest && typeof manifest === 'object' && Object.keys(manifest).length > 0;
@@ -168,7 +200,12 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   chunkManifestPromise = null;
   chunkManifestHasEntries = null;
-  const keepCaches = new Set([CACHE_NAME, R2_BUNDLE_CACHE_NAME, CHUNK_CACHE_NAME]);
+  const keepCaches = new Set([
+    CACHE_NAME,
+    STATE_CACHE_NAME,
+    R2_BUNDLE_CACHE_NAME,
+    CHUNK_CACHE_NAME,
+  ]);
   event.waitUntil(
     caches
       .keys()
@@ -189,7 +226,11 @@ async function respondFromChunks(request, entry) {
 
   const buffers = await Promise.all(
     entry.parts.map(async (partUrl) => {
-      const res = await fetch(partUrl, { redirect: 'follow' });
+      const resolvedPart = new URL(String(partUrl), self.location.origin);
+      if (resolvedPart.origin !== self.location.origin) {
+        throw new Error(`Refused cross-origin chunk part: ${partUrl}`);
+      }
+      const res = await fetch(resolvedPart.href, { redirect: 'follow' });
       if (!res.ok) {
         throw new Error(`Failed to fetch chunk ${partUrl}: ${res.status}`);
       }
@@ -240,9 +281,19 @@ async function handleR2BundleFetch(request) {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET') return;
-
   const url = new URL(request.url);
+
+  if (url.origin === self.location.origin && url.pathname.startsWith('/__osi_state__/')) {
+    event.respondWith(new Response('Forbidden', { status: 403 }));
+    return;
+  }
+
+  if (request.method !== 'GET') {
+    event.respondWith(
+      (async () => ((await isStrictOffline()) ? strictOfflineBlockedResponse() : fetch(request)))(),
+    );
+    return;
+  }
 
   // Runtime cache lazy-loaded Tier-0 bundles served from Cloudflare R2
   if (url.origin === R2_BUNDLES_ORIGIN) {
@@ -250,11 +301,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin) {
+    event.respondWith(
+      (async () => ((await isStrictOffline()) ? strictOfflineBlockedResponse() : fetch(request)))(),
+    );
+    return;
+  }
 
   // Let Cloudflare Pages canonicalize bare `/studios/<slug>` (without trailing slash)
-  // natively so relative `./assets/*` URLs resolve against `/studios/<slug>/`.
-  if (/^\/studios\/[^/]+$/i.test(url.pathname)) return;
+  // natively when online so relative `./assets/*` URLs resolve against `/studios/<slug>/`,
+  // while refusing live network calls under Strict Offline Mode.
+  if (/^\/studios\/[^/]+$/i.test(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        if (await isStrictOffline()) {
+          const cache = await caches.open(CACHE_NAME);
+          const cachedStudio = await cache.match(`${url.pathname}/`);
+          return cachedStudio ? cleanResponse(cachedStudio) : strictOfflineBlockedResponse();
+        }
+        return fetch(request);
+      })(),
+    );
+    return;
+  }
 
   event.respondWith(
     (async () => {
@@ -268,6 +337,7 @@ self.addEventListener('fetch', (event) => {
       }
 
       const isNav = request.mode === 'navigate' || url.pathname.endsWith('.html');
+      const isStudioPath = url.pathname.toLowerCase().startsWith('/studios/');
       const cache = await caches.open(CACHE_NAME);
       const offline = await isStrictOffline();
 
@@ -282,7 +352,7 @@ self.addEventListener('fetch', (event) => {
           const fallback =
             (await cache.match(canonicalPathKey)) ||
             (await cache.match(canonical)) ||
-            (await cache.match('/'));
+            (!isStudioPath ? await cache.match('/') : null);
           return fallback ? cleanResponse(fallback) : strictOfflineBlockedResponse();
         }
         const cachedAsset = await cache.match(request);
@@ -323,7 +393,7 @@ self.addEventListener('fetch', (event) => {
           const fallback =
             (await cache.match(canonicalPathKey)) ||
             (await cache.match(canonical)) ||
-            (await cache.match('/'));
+            (!isStudioPath ? await cache.match('/') : null);
           if (fallback) return cleanResponse(fallback);
           return Response.error();
         }
@@ -336,7 +406,7 @@ self.addEventListener('fetch', (event) => {
       try {
         const fresh = await fetch(request, { redirect: 'follow' });
         const clean = await cleanResponse(fresh);
-        if (clean.status === 200 && !url.pathname.endsWith('/chunk-manifest.json')) {
+        if (clean.status === 200) {
           cache.put(request, clean.clone()).catch(() => {});
         }
         return clean;
