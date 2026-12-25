@@ -78,6 +78,7 @@ pub enum SessionState {
 #[derive(Debug, Clone)]
 pub struct VideoSession {
     pub id: String,
+    pub owner: Option<String>,
     pub request: VideoExportStartRequest,
     pub next_frame: u32,
     pub state: SessionState,
@@ -110,6 +111,17 @@ impl VideoRegistry {
         partial_path: PathBuf,
         output_dir: PathBuf,
     ) -> Result<VideoSession> {
+        self.start_with_owner(request, partial_path, output_dir, None)
+    }
+
+    /// Registers a new session bound to an optional studio owner (`None` = Hub).
+    pub fn start_with_owner(
+        &mut self,
+        request: VideoExportStartRequest,
+        partial_path: PathBuf,
+        output_dir: PathBuf,
+        owner: Option<String>,
+    ) -> Result<VideoSession> {
         validate_request(&request)?;
         if self.sessions.len() >= MAX_CONCURRENT_SESSIONS {
             return Err(Error::VideoExport(format!(
@@ -118,6 +130,7 @@ impl VideoRegistry {
         }
         let session = VideoSession {
             id: uuid::Uuid::new_v4().hyphenated().to_string(),
+            owner,
             request,
             next_frame: 0,
             state: SessionState::Active,

@@ -114,14 +114,22 @@ pub struct SettingsStore {
 }
 
 impl SettingsStore {
-    /// Loads settings from `path`. A missing or unreadable/corrupt file yields defaults
-    /// (strict offline off) rather than failing app start-up; the next save repairs it.
+    /// Loads settings from `path`. A missing file defaults to `strict_offline = false` on clean
+    /// install; a symlink, unreadable file, or corrupt JSON fails closed (`strict_offline = true`).
     pub fn load(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let current = fs::read(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Settings>(&raw).ok())
-            .unwrap_or_default();
+        let current = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => fs::read(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_slice::<Settings>(&raw).ok())
+                .unwrap_or(Settings {
+                    strict_offline: true,
+                }),
+            _ => Settings {
+                strict_offline: true,
+            },
+        };
         Self { path, current }
     }
 
@@ -167,11 +175,14 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_or_partial_files_fall_back_to_defaults() {
+    fn corrupt_or_partial_files_fail_closed_while_empty_json_defaults_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SETTINGS_FILE_NAME);
         fs::write(&path, b"{not json").unwrap();
-        assert!(!SettingsStore::load(&path).get().strict_offline);
+        assert!(
+            SettingsStore::load(&path).get().strict_offline,
+            "corrupt settings JSON must fail closed to strict_offline = true"
+        );
         fs::write(&path, b"{}").unwrap();
         assert!(!SettingsStore::load(&path).get().strict_offline);
         fs::write(&path, br#"{"strictOffline":true,"futureKey":1}"#).unwrap();

@@ -175,7 +175,7 @@ fn commands_round_trip_through_ipc() {
         &w,
         "create_handoff",
         json!({"input": {"fromStudio": "pstash", "toStudio": "figsmith", "mimeType": "image/svg+xml",
-                         "label": "map", "fileName": "map.svg", "bytesBase64": b64.encode("<svg/>"),
+                         "label": "map", "fileName": "map.svg", "bytesBase64": b64.encode("<svg><script>alert(1)</script><rect width=\"5\" height=\"5\"/></svg>"),
                          "metadata": {"k": 1}}}),
     )
     .expect("create_handoff");
@@ -183,7 +183,13 @@ fn commands_round_trip_through_ipc() {
     let inbox = invoke(&w, "list_handoffs", json!({"toStudio": "figsmith"})).unwrap();
     assert_eq!(inbox[0]["handoffId"], id);
     let consumed = invoke(&w, "consume_handoff", json!({"handoffId": id})).unwrap();
-    assert_eq!(consumed["bytesBase64"], b64.encode("<svg/>"));
+    let expected_sanitized = tauri_plugin_osi_platform::svg_firewall::sanitize_svg(
+        b"<svg><script>alert(1)</script><rect width=\"5\" height=\"5\"/></svg>",
+    )
+    .unwrap()
+    .clean;
+    assert_eq!(consumed["bytesBase64"], b64.encode(&expected_sanitized));
+    assert!(!expected_sanitized.contains("<script"));
 
     let caps = invoke(&w, "video_export_probe", json!({})).unwrap();
     assert_eq!(caps["available"], false);
@@ -290,6 +296,47 @@ fn commands_round_trip_through_ipc() {
         studio_offline.is_err(),
         "studio must not be permitted to toggle Strict Offline Mode"
     );
+
+    // Denied: cross-studio vault read, vault list, handoff consumption, and direct reviews write
+    let cross_read = invoke(
+        &studio_win,
+        "vault_read_bytes",
+        json!({"path": written["path"]}),
+    )
+    .unwrap_err();
+    assert!(
+        cross_read.as_str().unwrap().contains("permission denied"),
+        "expected cross-studio read denial, got: {cross_read}"
+    );
+    let cross_list = invoke(&studio_win, "vault_list", json!({"studioSlug": "pstash"})).unwrap_err();
+    assert!(
+        cross_list.as_str().unwrap().contains("permission denied"),
+        "expected cross-studio list denial, got: {cross_list}"
+    );
+    let cross_consume = invoke(&studio_win, "consume_handoff", json!({"handoffId": id})).unwrap_err();
+    assert!(
+        cross_consume.as_str().unwrap().contains("permission denied"),
+        "expected cross-studio handoff consume denial, got: {cross_consume}"
+    );
+    let studio_reviews = invoke(
+        &studio_win,
+        "vault_write_bytes",
+        json!({"studioSlug": "reviews", "relativeName": "a1/review.json", "bytesBase64": b64.encode("{}")}),
+    )
+    .unwrap_err();
+    assert!(
+        studio_reviews.as_str().unwrap().contains("permission denied"),
+        "expected studio reviews write denial, got: {studio_reviews}"
+    );
+
+    // Hub Contact Sheet QC review write into `reviews` succeeds cleanly
+    let hub_review = invoke(
+        &w,
+        "vault_write_bytes",
+        json!({"studioSlug": "reviews", "relativeName": "a1/review.json", "bytesBase64": b64.encode("{\"decision\":\"approved\"}")}),
+    )
+    .expect("Hub must be permitted to persist Contact Sheet QC reviews");
+    assert!(hub_review["path"].as_str().unwrap().contains("Reviews"));
 
     // CytoCount studio writes cleanly into CellCounts/
     let cyto_write = invoke(

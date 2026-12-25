@@ -11,9 +11,11 @@
 
 use std::{
     fs::{self, File},
-    io::Write,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
 };
+
+use sha2::{Digest, Sha256};
 
 use crate::{
     error::{Error, Result},
@@ -23,6 +25,8 @@ use crate::{
 /// Name of the vault directory inside the app's Documents (iOS) or app-data (desktop) directory.
 pub const VAULT_DIR_NAME: &str = "OSI-Vault";
 pub const HANDOFF_FOLDER: &str = "Handoff";
+pub const REVIEWS_FOLDER: &str = "Reviews";
+const MAX_HASH_ON_LIST_BYTES: u64 = 64 * 1024 * 1024;
 /// Marker written inside folders imported with `pick_folder` so `vault_list` reports them as a
 /// single item (an OME-Zarr store or a Bruker NMR experiment) instead of their contents.
 pub const PACKAGE_MARKER: &str = ".osi-package";
@@ -73,6 +77,9 @@ pub fn studio_folder_path(slug_or_folder: &str) -> Result<String> {
         return Ok(known.to_string());
     }
     let trimmed = slug_or_folder.trim();
+    if trimmed.eq_ignore_ascii_case("reviews") {
+        return Ok(REVIEWS_FOLDER.to_string());
+    }
     if let Some(rest) = trimmed
         .strip_prefix("apps/")
         .or_else(|| trimmed.strip_prefix("Apps/"))
@@ -196,12 +203,28 @@ fn is_hidden(name: &std::ffi::OsStr) -> bool {
     name.to_string_lossy().starts_with('.')
 }
 
-/// Writes `bytes` to `target` atomically: hidden temp file in the same directory, fsync,
-/// rename over the destination, then a best-effort fsync of the directory.
+/// Writes `bytes` to `target` atomically: hidden temp file in the same directory (`0600` on Unix),
+/// fsync, rename over the destination (refusing symlinks), then a best-effort fsync of the directory.
 pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
     let dir = target
         .parent()
         .ok_or_else(|| Error::InvalidPath(format!("{} has no parent", target.display())))?;
+    if let Ok(dir_meta) = fs::symlink_metadata(dir) {
+        if dir_meta.file_type().is_symlink() {
+            return Err(Error::PathTraversal(format!(
+                "{} parent directory is a symbolic link",
+                target.display()
+            )));
+        }
+    }
+    if let Ok(target_meta) = fs::symlink_metadata(target) {
+        if target_meta.file_type().is_symlink() {
+            return Err(Error::PathTraversal(format!(
+                "{} is a symbolic link",
+                target.display()
+            )));
+        }
+    }
     let file_name = target
         .file_name()
         .ok_or_else(|| Error::InvalidPath(format!("{} has no file name", target.display())))?;
@@ -211,10 +234,25 @@ pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<()> {
         uuid::Uuid::new_v4().simple()
     ));
     let result = (|| -> Result<()> {
-        let mut file = File::options().write(true).create_new(true).open(&tmp)?;
+        let mut opts = File::options();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
+        if let Ok(target_meta) = fs::symlink_metadata(target) {
+            if target_meta.file_type().is_symlink() {
+                return Err(Error::PathTraversal(format!(
+                    "{} is a symbolic link",
+                    target.display()
+                )));
+            }
+        }
         fs::rename(&tmp, target)?;
         Ok(())
     })();
@@ -289,6 +327,30 @@ pub fn size_of(path: &Path) -> u64 {
     }
 }
 
+fn sha256_file_bounded(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_HASH_ON_LIST_BYTES {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65_536];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Some(out)
+}
+
 pub fn picked_file(path: &Path) -> PickedFile {
     let name = path
         .file_name()
@@ -298,6 +360,7 @@ pub fn picked_file(path: &Path) -> PickedFile {
     PickedFile {
         path: path.to_string_lossy().into_owned(),
         size_bytes: size_of(path),
+        sha256: sha256_file_bounded(path),
         name,
         extension,
     }
@@ -310,13 +373,36 @@ pub struct Vault {
 }
 
 impl Vault {
-    /// Creates the vault layout under `root` if needed and canonicalizes the root.
+    /// Creates the vault layout under `root` if needed and canonicalizes the root, refusing symlinks.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref();
+        if let Ok(meta) = fs::symlink_metadata(root) {
+            if meta.file_type().is_symlink() {
+                return Err(Error::PathTraversal(format!(
+                    "vault root {} must not be a symbolic link",
+                    root.display()
+                )));
+            }
+        }
         fs::create_dir_all(root)?;
+        if fs::symlink_metadata(root)?.file_type().is_symlink() {
+            return Err(Error::PathTraversal(format!(
+                "vault root {} must not be a symbolic link",
+                root.display()
+            )));
+        }
         let root = root.canonicalize()?;
         for (_, folder) in STUDIO_FOLDERS {
-            fs::create_dir_all(root.join(folder))?;
+            let sub = root.join(folder);
+            if let Ok(meta) = fs::symlink_metadata(&sub) {
+                if meta.file_type().is_symlink() {
+                    return Err(Error::PathTraversal(format!(
+                        "vault folder {} must not be a symbolic link",
+                        sub.display()
+                    )));
+                }
+            }
+            fs::create_dir_all(&sub)?;
         }
         Ok(Self { root })
     }
@@ -340,19 +426,54 @@ impl Vault {
         Ok(dir)
     }
 
-    /// Ensures `candidate` (which may not exist yet) is inside `base`, by canonicalizing its
-    /// deepest existing ancestor. Rejects symlinks at the final component.
+    /// Ensures `candidate` (which may not exist yet) is inside `base`, rejecting symlinks at
+    /// EVERY path component below `base` as well as at `candidate` itself.
     pub fn ensure_within(&self, base: &Path, candidate: &Path) -> Result<()> {
-        let base = base.canonicalize()?;
+        if let Ok(base_meta) = fs::symlink_metadata(base) {
+            if base_meta.file_type().is_symlink() {
+                return Err(Error::PathTraversal(format!(
+                    "{} is a symbolic link",
+                    base.display()
+                )));
+            }
+        }
+        let canon_base = base.canonicalize()?;
         let mut existing = candidate.to_path_buf();
         while fs::symlink_metadata(&existing).is_err() {
             if !existing.pop() {
                 return Err(Error::PathTraversal(candidate.display().to_string()));
             }
         }
+        if fs::symlink_metadata(&existing)?.file_type().is_symlink() {
+            return Err(Error::PathTraversal(format!(
+                "{} is a symbolic link",
+                existing.display()
+            )));
+        }
         let resolved = existing.canonicalize()?;
-        if !resolved.starts_with(&base) {
+        if !resolved.starts_with(&canon_base) {
             return Err(Error::PathTraversal(candidate.display().to_string()));
+        }
+        // Walk from `base` down along `candidate` (when `candidate` starts with `base`) to ensure
+        // no intermediate component inside `base` is an intra-vault symlink.
+        if let Ok(rel) = candidate.strip_prefix(base).or_else(|_| candidate.strip_prefix(&canon_base)) {
+            let mut cur = canon_base.clone();
+            for comp in rel.components() {
+                match comp {
+                    Component::Normal(seg) => {
+                        cur.push(seg);
+                        if let Ok(meta) = fs::symlink_metadata(&cur) {
+                            if meta.file_type().is_symlink() {
+                                return Err(Error::PathTraversal(format!(
+                                    "{} is a symbolic link",
+                                    cur.display()
+                                )));
+                            }
+                        }
+                    }
+                    _ => return Err(Error::PathTraversal(candidate.display().to_string())),
+                }
+            }
         }
         if let Ok(meta) = fs::symlink_metadata(candidate) {
             if meta.file_type().is_symlink() {
@@ -366,7 +487,8 @@ impl Vault {
     }
 
     /// Resolves a path given by a studio for reading: absolute paths must already be inside the
-    /// vault, relative ones are joined to the root. The file must exist.
+    /// vault, relative ones are joined to the root. Rejects any symlink component (including
+    /// intra-vault symlinks crossing studio folders). The file must exist.
     pub fn resolve_existing(&self, path: &str) -> Result<PathBuf> {
         if path.is_empty() || path.contains('\0') {
             return Err(Error::InvalidPath(format!("{path:?}")));
@@ -379,9 +501,65 @@ impl Vault {
             {
                 return Err(Error::PathTraversal(path.to_string()));
             }
-            given.to_path_buf()
+            // Reject any symlink component inside the vault along the unresolved path (handle OS
+            // root aliases like `/var` -> `/private/var` on macOS by matching canonical root prefix).
+            let comps: Vec<Component<'_>> = given.components().collect();
+            let mut prefix = PathBuf::new();
+            let mut root_idx = None;
+            for (idx, comp) in comps.iter().enumerate() {
+                prefix.push(comp.as_os_str());
+                if prefix.canonicalize().ok().as_deref() == Some(self.root.as_path()) {
+                    root_idx = Some(idx);
+                    break;
+                }
+            }
+            let Some(idx) = root_idx else {
+                return Err(Error::PathTraversal(path.to_string()));
+            };
+            let mut cur = self.root.clone();
+            for comp in &comps[idx + 1..] {
+                let Component::Normal(seg) = comp else {
+                    return Err(Error::PathTraversal(path.to_string()));
+                };
+                cur.push(seg);
+                match fs::symlink_metadata(&cur) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(Error::PathTraversal(format!(
+                            "{} is a symbolic link",
+                            cur.display()
+                        )));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(Error::NotFound(path.to_string()));
+                    }
+                    Err(e) => return Err(Error::Io(e)),
+                }
+            }
+            cur
         } else {
-            self.root.join(validate_relative_name(path)?)
+            let rel = validate_relative_name(path)?;
+            let mut cur = self.root.clone();
+            for comp in rel.components() {
+                let Component::Normal(seg) = comp else {
+                    return Err(Error::PathTraversal(path.to_string()));
+                };
+                cur.push(seg);
+                match fs::symlink_metadata(&cur) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(Error::PathTraversal(format!(
+                            "{} is a symbolic link",
+                            cur.display()
+                        )));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(Error::NotFound(path.to_string()));
+                    }
+                    Err(e) => return Err(Error::Io(e)),
+                }
+            }
+            cur
         };
         let resolved = candidate.canonicalize().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -707,6 +885,34 @@ mod tests {
         ));
         // list does not follow them
         assert!(v.list(Some("sigcurve")).unwrap().is_empty());
+
+        // Intra-vault symlink crossing studio folders (`Plasmids/cross.svs -> ../Imaging/patient.svs`) MUST also fail closed!
+        v.write_bytes("pixelogy", "patient.svs", b"CLINICAL-SVS")
+            .unwrap();
+        std::os::unix::fs::symlink(
+            v.root().join("Imaging/patient.svs"),
+            v.root().join("Plasmids/cross.svs"),
+        )
+        .unwrap();
+        assert!(matches!(
+            v.read_bytes("Plasmids/cross.svs"),
+            Err(Error::PathTraversal(_))
+        ));
+        assert!(matches!(
+            v.read_bytes(v.root().join("Plasmids/cross.svs").to_str().unwrap()),
+            Err(Error::PathTraversal(_))
+        ));
+
+        // `atomic_write` writes owner-only `0600` permissions on Unix and populates `PickedFile.sha256`
+        use std::os::unix::fs::PermissionsExt;
+        let written = v.write_bytes("pstash", "perm_check.dna", b"ACGT").unwrap();
+        assert_eq!(written.sha256.as_deref().map(str::len), Some(64));
+        let mode = fs::symlink_metadata(&written.path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "expected 0600 on vault atomic_write, got {mode:o}");
     }
 
     #[test]

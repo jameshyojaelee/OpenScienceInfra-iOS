@@ -120,7 +120,18 @@ pub fn sync_strict_offline_change<R: Runtime>(app: &AppHandle<R>, enabled: bool)
     if let Some(osi) = app.try_state::<tauri_plugin_osi::OsiPlugin<R>>() {
         let _ = osi.sync_strict_offline(enabled);
     }
+    if enabled {
+        if let Some(main_win) = app.get_webview_window(osi_supervisor::HUB_WINDOW) {
+            let _ = main_win.eval(crate::STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+        }
+    }
     close_all_studio_windows(app);
+}
+
+fn escape_js_json(raw: &str) -> String {
+    raw.replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn valid_port(port: &str) -> bool {
@@ -271,16 +282,28 @@ pub fn hub_init_script(strict_offline: bool) -> String {
         "customProtocol": "osiapp",
     });
     let host_version = env!("CARGO_PKG_VERSION");
-    let capabilities_json = serde_json::to_string(&capabilities)
-        .unwrap_or_else(|_| "{}".to_owned())
-        .replace('<', "\\u003c");
+    let capabilities_json = escape_js_json(
+        &serde_json::to_string(&capabilities).unwrap_or_else(|_| "{}".to_owned()),
+    );
+    let offline_lock = if strict_offline {
+        crate::STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
+    } else {
+        ""
+    };
 
     format!(
-        r##"(function () {{
+        r##"{offline_lock}(function () {{
   if (window.__OSI_HOST__) return;
-  var path = window.location.pathname || "/";
-  var match = path.match(/\/studios\/([a-z0-9_-]+)\//i);
-  var slug = match ? match[1].toLowerCase() : "hub";
+  var rawPath = window.location.pathname || "/";
+  var decodedPath = rawPath;
+  try {{ decodedPath = decodeURIComponent(rawPath); }} catch (_) {{ decodedPath = "/__invalid__"; }}
+  var segs = decodedPath.split("/").filter(Boolean);
+  var slug = "untrusted";
+  if (segs.length === 0 || (segs.length === 1 && segs[0].toLowerCase() === "index.html")) {{
+    slug = "hub";
+  }} else if (segs[0].toLowerCase() === "studios" && segs[1] && /^[a-z0-9][a-z0-9-]{{0,63}}$/i.test(segs[1]) && segs[1].toLowerCase() !== "hub" && segs.indexOf(".") === -1 && segs.indexOf("..") === -1) {{
+    slug = segs[1].toLowerCase();
+  }}
   var params = new URLSearchParams(window.location.search || "");
   var capabilities = Object.freeze({capabilities_json});
   var resolveBinaryUrl = function (relativePath) {{
@@ -370,36 +393,44 @@ fn bundled_studio_initialization_script(
         HostPlatform::Ipados => "ipados",
     };
     let native_sidecars = matches!(platform, HostPlatform::Macos | HostPlatform::Linux);
-    let host_json = serde_json::to_string(&json!({
-        "schemaVersion": 2,
-        "hostVersion": env!("CARGO_PKG_VERSION"),
-        "platform": platform_str,
-        "studioSlug": slug,
-        "vaultRoot": "OSI-Vault",
-        "safeAreaInsets": { "top": 0, "right": 0, "bottom": 0, "left": 0 },
-        "applePencilConnected": false,
-        "pendingOpenFile": options.file_path,
-        "pendingHandoffId": options.handoff_id,
-        "pendingRunId": options.run_id,
-    }))
-    .unwrap_or_else(|_| "{}".to_owned())
-    .replace('<', "\\u003c");
-    let capabilities_json = serde_json::to_string(&json!({
-        "isolatedWindow": true,
-        "nativeSidecars": native_sidecars,
-        "uvPython": true,
-        "r2LazyBundles": false,
-        "strictOfflineEnforced": strict_offline,
-        "customProtocol": "tauri",
-    }))
-    .unwrap_or_else(|_| "{}".to_owned())
-    .replace('<', "\\u003c");
-    let asset_base_json = serde_json::to_string(&format!("/studios/{slug}/"))
-        .unwrap_or_else(|_| "\"/\"".to_owned())
-        .replace('<', "\\u003c");
+    let host_json = escape_js_json(
+        &serde_json::to_string(&json!({
+            "schemaVersion": 2,
+            "hostVersion": env!("CARGO_PKG_VERSION"),
+            "platform": platform_str,
+            "studioSlug": slug,
+            "vaultRoot": "OSI-Vault",
+            "safeAreaInsets": { "top": 0, "right": 0, "bottom": 0, "left": 0 },
+            "applePencilConnected": false,
+            "pendingOpenFile": options.file_path,
+            "pendingHandoffId": options.handoff_id,
+            "pendingRunId": options.run_id,
+        }))
+        .unwrap_or_else(|_| "{}".to_owned()),
+    );
+    let capabilities_json = escape_js_json(
+        &serde_json::to_string(&json!({
+            "isolatedWindow": true,
+            "nativeSidecars": native_sidecars,
+            "uvPython": true,
+            "r2LazyBundles": false,
+            "strictOfflineEnforced": strict_offline,
+            "customProtocol": "tauri",
+        }))
+        .unwrap_or_else(|_| "{}".to_owned()),
+    );
+    let asset_base_json = escape_js_json(
+        &serde_json::to_string(&format!("/studios/{slug}/"))
+            .unwrap_or_else(|_| "\"/\"".to_owned()),
+    );
+    let offline_lock = if strict_offline {
+        crate::STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
+    } else {
+        ""
+    };
 
     format!(
-        "{STRIP_GLOBAL_TAURI_SCRIPT}(() => {{\n\
+        "{STRIP_GLOBAL_TAURI_SCRIPT}{offline_lock}(() => {{\n\
   if (window.__OSI_HOST__) return;\n\
   const host = {host_json};\n\
   const assetBase = {asset_base_json};\n\
@@ -689,6 +720,20 @@ pub fn open_isolated_studio_window_with_options<R: Runtime>(
         if tracked.as_ref() == Some(&expected_meta) {
             let _ = existing.unminimize();
             let _ = existing.set_focus();
+            if options.file_path.is_some()
+                || options.handoff_id.is_some()
+                || options.run_id.is_some()
+            {
+                let _ = app.emit_to(
+                    &target_label,
+                    "osi:open-context",
+                    json!({
+                        "filePath": options.file_path,
+                        "handoffId": options.handoff_id,
+                        "runId": options.run_id,
+                    }),
+                );
+            }
             return Ok(LaunchedStudioWindow {
                 app_id: target_app_id,
                 version: target_version,
@@ -763,7 +808,8 @@ pub fn open_isolated_studio_window_with_options<R: Runtime>(
                         let _ = hub_win.unminimize();
                         let _ = hub_win.set_focus();
                     }
-                    let _ = app_for_nav.emit(
+                    let _ = app_for_nav.emit_to(
+                        osi_supervisor::HUB_WINDOW,
                         "osi:hub-navigation",
                         HubNavigationEvent {
                             kind,
@@ -1237,6 +1283,25 @@ mod tests {
             assert!(
                 !default_perms.contains(&forbidden),
                 "default capability must not grant {forbidden}"
+            );
+        }
+        // Verify `tauri.conf.json` enforces `withGlobalTauri: false` and has zero external internet `connect-src` hosts.
+        let tauri_conf: Value = serde_json::from_slice(
+            &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tauri.conf.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tauri_conf["app"]["withGlobalTauri"], json!(false));
+        let static_csp = tauri_conf["app"]["security"]["csp"].as_str().unwrap();
+        for forbidden_host in [
+            "api.openai.com",
+            "api.anthropic.com",
+            "generativelanguage.googleapis.com",
+            "api.notion.com",
+            "eutils.ncbi.nlm.nih.gov",
+        ] {
+            assert!(
+                !static_csp.contains(forbidden_host),
+                "static tauri.conf.json CSP must not allow external host {forbidden_host}: {static_csp}"
             );
         }
     }

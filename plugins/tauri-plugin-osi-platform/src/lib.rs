@@ -40,6 +40,7 @@ use desktop::Native;
 #[cfg(target_os = "ios")]
 use mobile::Native;
 
+pub use commands::{classify_caller_url, resolve_caller_identity, CallerIdentity};
 pub use error::{Error, Result};
 pub use models::*;
 

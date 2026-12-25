@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "bondsmith-ai"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "chem-layout",
  "chem-model",
@@ -349,11 +349,12 @@ dependencies = [
  "serde_json",
  "spectra-io",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
 name = "bondsmith-memfs"
-version = "0.4.0"
+version = "1.1.0"
 
 [[package]]
 name = "borrow-or-share"
@@ -603,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "chem-clipboard"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -615,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "chem-layout"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "chem-model",
  "chem-rdkit-bridge",
@@ -630,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "chem-model"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "bondsmith-memfs",
  "serde",
@@ -644,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "chem-rdkit-bridge"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "libloading 0.8.9",
  "serde",
@@ -654,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "chem-render"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "chem-layout",
@@ -1574,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-bio"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "kurbo",
  "serde",
@@ -1583,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "figsmith-bio",
@@ -1600,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-export"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "figsmith-pdf",
  "fontdb",
@@ -1616,7 +1617,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-pdf"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "fontdb",
  "krilla",
@@ -1629,7 +1630,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-svg"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "csscolorparser",
  "resvg",
@@ -3523,7 +3524,7 @@ dependencies = [
 
 [[package]]
 name = "nmr-dsp"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "blake3",
  "num-complex",
@@ -5822,9 +5823,11 @@ dependencies = [
 
 [[package]]
 name = "spectra-io"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bondsmith-memfs",
+ "flate2",
  "num-complex",
  "serde",
  "sha2 0.10.9",
@@ -6259,7 +6262,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-bondsmith"
-version = "0.4.0"
+version = "1.1.0"
 dependencies = [
  "base64 0.22.1",
  "bondsmith-ai",
@@ -6282,7 +6285,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-figsmith"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "figsmith-core",
@@ -6297,7 +6300,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-flowcyto"
-version = "0.1.13"
+version = "0.1.14"
 dependencies = [
  "rayon",
  "serde",

@@ -9,52 +9,61 @@
 //!   unified mobile mode while preserving standalone desktop builds unchanged.
 
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_os = "ios"))]
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 #[cfg(not(target_os = "ios"))]
 pub mod desktop;
 mod generated_routing;
 
+pub(crate) const MAX_PENDING_OPEN_FILES: usize = 256;
+pub(crate) const MAX_OPENED_URL_LEN: usize = 4096;
+
 #[derive(Default)]
 pub(crate) struct PendingOpenFiles(pub(crate) Mutex<Vec<OpenFileEventPayload>>);
 
-pub(crate) fn is_hub_caller(label: &str, url: &str) -> bool {
+impl PendingOpenFiles {
+    pub(crate) fn push_bounded(&self, ev: OpenFileEventPayload) {
+        if let Ok(mut q) = self.0.lock() {
+            if q.len() >= MAX_PENDING_OPEN_FILES {
+                let excess = q.len() + 1 - MAX_PENDING_OPEN_FILES;
+                q.drain(0..excess);
+            }
+            q.push(ev);
+        }
+    }
+}
+
+pub(crate) fn is_hub_caller_with_latch(
+    label: &str,
+    url: &str,
+    latched_main_studio: Option<&str>,
+) -> bool {
+    if latched_main_studio.is_some() {
+        return false;
+    }
     #[cfg(not(target_os = "ios"))]
     {
         matches!(
             osi_supervisor::Caller::identify(label, url),
             Ok(osi_supervisor::Caller::Hub)
+        ) && matches!(
+            tauri_plugin_osi_platform::resolve_caller_identity(label, url, None),
+            Ok(tauri_plugin_osi_platform::CallerIdentity::Hub)
         )
     }
     #[cfg(target_os = "ios")]
     {
-        if label != "main" {
-            return false;
-        }
-        let Some((scheme, rest)) = url.split_once("://") else {
-            return false;
-        };
-        let rest = rest.split(['?', '#']).next().unwrap_or_default();
-        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let scheme = scheme.to_ascii_lowercase();
-        let host = host.to_ascii_lowercase();
-        let ok_origin = matches!(
-            (scheme.as_str(), host.as_str()),
-            ("tauri", "localhost") | ("http" | "https", "tauri.localhost")
-        ) || (scheme == "http"
-            && (host == "localhost"
-                || host == "127.0.0.1"
-                || host.starts_with("localhost:")
-                || host.starts_with("127.0.0.1:")));
-        if !ok_origin {
-            return false;
-        }
-        let trimmed = path.trim_matches('/');
-        trimmed.is_empty() || trimmed.eq_ignore_ascii_case("index.html")
+        matches!(
+            tauri_plugin_osi_platform::resolve_caller_identity(label, url, None),
+            Ok(tauri_plugin_osi_platform::CallerIdentity::Hub)
+        )
     }
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_hub_caller(label: &str, url: &str) -> bool {
+    is_hub_caller_with_latch(label, url, None)
 }
 
 pub(crate) fn drain_pending_open_files_for_caller<R: tauri::Runtime>(
@@ -62,7 +71,11 @@ pub(crate) fn drain_pending_open_files_for_caller<R: tauri::Runtime>(
     pending: &PendingOpenFiles,
 ) -> std::result::Result<Vec<OpenFileEventPayload>, String> {
     let caller_url = webview.url().map(|u| u.to_string()).unwrap_or_default();
-    if !is_hub_caller(webview.label(), &caller_url) {
+    let latched = webview
+        .app_handle()
+        .try_state::<tauri_plugin_osi_platform::OsiPlatform<R>>()
+        .and_then(|p| p.core().latched_main_studio());
+    if !is_hub_caller_with_latch(webview.label(), &caller_url, latched.as_deref()) {
         return Err("forbidden: hub-only command".to_owned());
     }
     Ok(pending
@@ -110,34 +123,125 @@ pub struct OpenFileEventPayload {
     pub target_studio: Option<String>,
 }
 
+pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
+  if (window.__OSI_STRICT_OFFLINE_LOCKED__) return;
+  Object.defineProperty(window, "__OSI_STRICT_OFFLINE_LOCKED__", { value: true, configurable: false, writable: false });
+  try {
+    if (document && document.head && !document.querySelector('meta[data-osi-strict-offline="1"]')) {
+      var m = document.createElement("meta");
+      m.setAttribute("http-equiv", "Content-Security-Policy");
+      m.setAttribute("data-osi-strict-offline", "1");
+      m.setAttribute("content", "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost");
+      document.head.insertBefore(m, document.head.firstChild);
+    }
+  } catch (_) {}
+  function isAllowedOfflineUrl(raw) {
+    try {
+      var u = new URL(String(raw), window.location.href);
+      if (u.origin === window.location.origin) return true;
+      var p = u.protocol.toLowerCase();
+      if (p === "ipc:" || p === "tauri:" || p === "osiapp:" || p === "bioimg:" || p === "figasset:" || p === "blob:" || p === "data:") return true;
+      var h = u.hostname.toLowerCase();
+      if ((p === "http:" || p === "https:") && (h === "ipc.localhost" || h === "tauri.localhost" || h === "bioimg.localhost" || h === "figasset.localhost" || /^osiapp\.[a-z0-9-]+\.localhost$/.test(h))) return true;
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    var lockedFetch = function (input, init) {
+      var url = (typeof input === "string" || input instanceof URL) ? String(input) : (input && input.url ? input.url : "");
+      if (!isAllowedOfflineUrl(url)) {
+        return Promise.reject(new TypeError("Strict Offline Mode blocked external network request"));
+      }
+      return origFetch.call(this, input, init);
+    };
+    try { Object.defineProperty(window, "fetch", { value: lockedFetch, configurable: false, writable: false }); } catch (_) { window.fetch = lockedFetch; }
+  }
+  if (typeof XMLHttpRequest !== "undefined" && XMLHttpRequest.prototype) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      if (!isAllowedOfflineUrl(url)) {
+        throw new Error("Strict Offline Mode blocked external XMLHttpRequest");
+      }
+      return origOpen.apply(this, arguments);
+    };
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+    navigator.sendBeacon = function () { return false; };
+  }
+})();
+"##;
+
 /// Initialization script injected before every page in the iOS/iPadOS WKWebView so any mounted
 /// studio detects `window.__OSI_HOST__` synchronously at module evaluation time.
 #[cfg(target_os = "ios")]
-const OSI_HOST_INIT_SCRIPT: &str = r##"
-(function () {
+fn ios_host_init_script(strict_offline: bool) -> String {
+    let lock_prefix = if strict_offline {
+        STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
+    } else {
+        ""
+    };
+    let strict_lit = if strict_offline { "true" } else { "false" };
+    format!(
+        r##"{lock_prefix}(function () {{
   if (window.__OSI_HOST__) return;
-  var path = window.location.pathname || "/";
-  var match = path.match(/\/studios\/([a-z0-9_-]+)\//i);
-  var slug = match ? match[1].toLowerCase() : "hub";
+  var rawPath = window.location.pathname || "/";
+  var decodedPath = rawPath;
+  try {{ decodedPath = decodeURIComponent(rawPath); }} catch (_) {{ decodedPath = "/__invalid__"; }}
+  var segs = decodedPath.split("/").filter(Boolean);
+  var slug = "untrusted";
+  if (segs.length === 0 || (segs.length === 1 && segs[0].toLowerCase() === "index.html")) {{
+    slug = "hub";
+  }} else if (segs[0].toLowerCase() === "studios" && segs[1] && /^[a-z0-9][a-z0-9-]{{0,63}}$/i.test(segs[1]) && segs[1].toLowerCase() !== "hub" && segs.indexOf(".") === -1 && segs.indexOf("..") === -1) {{
+    slug = segs[1].toLowerCase();
+  }}
+  if (slug !== "hub" && window.history) {{
+    var studioPrefix = "/studios/" + slug + "/";
+    var guardHistory = function (orig) {{
+      return function (state, title, url) {{
+        if (url != null) {{
+          var next = new URL(String(url), window.location.href);
+          if (next.origin !== window.location.origin || next.pathname.toLowerCase().indexOf(studioPrefix) !== 0) {{
+            throw new DOMException("Studio cannot rewrite URL outside its studio scope", "SecurityError");
+          }}
+        }}
+        return orig.apply(this, arguments);
+      }};
+    }};
+    try {{
+      window.history.replaceState = guardHistory(window.history.replaceState);
+      window.history.pushState = guardHistory(window.history.pushState);
+    }} catch (_) {{}}
+  }}
   var params = new URLSearchParams(window.location.search || "");
   var isPad = /iPad/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  window.__OSI_HOST__ = Object.freeze({
+  window.__OSI_HOST__ = Object.freeze({{
     schemaVersion: 1,
     hostVersion: "0.1.0",
     platform: isPad ? "ipados" : "ios",
     studioSlug: slug,
     vaultRoot: "OSI-Vault",
-    safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 },
+    safeAreaInsets: {{ top: 0, right: 0, bottom: 0, left: 0 }},
     applePencilConnected: isPad,
+    capabilities: Object.freeze({{
+      isolatedWindow: false,
+      nativeSidecars: false,
+      uvPython: false,
+      r2LazyBundles: false,
+      strictOfflineEnforced: {strict_lit},
+      customProtocol: "tauri"
+    }}),
     pendingOpenFile: params.get("file"),
     pendingHandoffId: params.get("handoff"),
     pendingRunId: params.get("run"),
-    returnToHub: function () {
+    returnToHub: function () {{
       document.documentElement.style.transition = "opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)";
       document.documentElement.style.opacity = "0";
-      setTimeout(function () { window.location.href = "/index.html"; }, 120);
-    },
-    openStudio: async function (targetSlug, options) {
+      setTimeout(function () {{ window.location.href = "/index.html"; }}, 120);
+    }},
+    openStudio: async function (targetSlug, options) {{
       var qs = new URLSearchParams();
       if (options && options.handoffId) qs.set("handoff", options.handoffId);
       if (options && options.filePath) qs.set("file", options.filePath);
@@ -145,24 +249,25 @@ const OSI_HOST_INIT_SCRIPT: &str = r##"
       var suffix = qs.toString() ? ("?" + qs.toString()) : "";
       document.documentElement.style.transition = "opacity 140ms cubic-bezier(0.22, 1, 0.36, 1)";
       document.documentElement.style.opacity = "0";
-      setTimeout(function () {
+      setTimeout(function () {{
         window.location.href = "/studios/" + encodeURIComponent(targetSlug) + "/index.html" + suffix;
-      }, 120);
-    }
-  });
+      }}, 120);
+    }}
+  }});
   document.documentElement.classList.add("osi-mobile-host");
   document.documentElement.dataset.osiStudio = slug;
-  // Eliminate WKWebView white flash and smoothly reveal each page at 120Hz.
   document.documentElement.style.backgroundColor = "#050608";
-  if (slug !== "hub") {
+  if (slug !== "hub") {{
     document.documentElement.style.opacity = "0";
-    requestAnimationFrame(function () {
+    requestAnimationFrame(function () {{
       document.documentElement.style.transition = "opacity 220ms cubic-bezier(0.22, 1, 0.36, 1)";
       document.documentElement.style.opacity = "1";
-    });
-  }
-})();
-"##;
+    }});
+  }}
+}})();
+"##
+    )
+}
 
 pub(crate) fn enabled_studios() -> Vec<&'static str> {
     let mut studios = Vec::new();
@@ -200,7 +305,15 @@ pub fn run() {
     #[cfg(target_os = "ios")]
     {
         builder = builder
-            .plugin(tauri_plugin_osi_platform::init())
+            .plugin(tauri_plugin_osi_platform::init_with_strict_offline_hook(
+                Arc::new(|app, enabled| {
+                    if enabled {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.eval(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT);
+                        }
+                    }
+                }),
+            ))
             .invoke_handler(tauri::generate_handler![
                 osi_host_enabled_studios,
                 osi_host_drain_pending_open_files
@@ -259,11 +372,7 @@ pub fn run() {
 
     let app = builder
         .setup(|app| {
-            #[cfg(target_os = "ios")]
-            let init_script = OSI_HOST_INIT_SCRIPT.to_owned();
-            #[cfg(not(target_os = "ios"))]
-            let init_script = {
-                use tauri_plugin_osi::OsiExt;
+            {
                 use tauri_plugin_osi_platform::OsiPlatformExt;
                 let vault_root = app.osi_platform().vault_root();
                 if std::env::var_os("OSI_PRIVACY_POLICY")
@@ -271,11 +380,21 @@ pub fn run() {
                     .is_none()
                     && !vault_root.join(".osi").join("privacy.yaml").exists()
                 {
-                    let _ = tauri_plugin_osi_platform::settings::write_vault_privacy_strict_offline(
-                        &vault_root,
-                        app.osi_platform().strict_offline(),
-                    );
+                    let _ =
+                        tauri_plugin_osi_platform::settings::write_vault_privacy_strict_offline(
+                            &vault_root,
+                            app.osi_platform().strict_offline(),
+                        );
                 }
+            }
+            #[cfg(target_os = "ios")]
+            let init_script = {
+                use tauri_plugin_osi_platform::OsiPlatformExt;
+                ios_host_init_script(app.osi_platform().strict_offline())
+            };
+            #[cfg(not(target_os = "ios"))]
+            let init_script = {
+                use tauri_plugin_osi::OsiExt;
                 let strict_offline =
                     app.osi().privacy_tier() == osi_core::privacy::PrivacyTier::StrictOffline;
                 desktop::hub_init_script(strict_offline)
@@ -290,6 +409,32 @@ pub fn run() {
                     WebviewUrl::App("index.html".into()),
                 )
                 .initialization_script(&init_script);
+                #[cfg(target_os = "ios")]
+                {
+                    let app_for_nav = app.handle().clone();
+                    wb = wb.on_navigation(move |url| {
+                        use tauri_plugin_osi_platform::{
+                            classify_caller_url, CallerIdentity, OsiPlatformExt,
+                        };
+                        match classify_caller_url(url.as_str()) {
+                            Ok(CallerIdentity::Hub) => {
+                                app_for_nav
+                                    .osi_platform()
+                                    .core()
+                                    .set_latched_main_studio(None);
+                                true
+                            }
+                            Ok(CallerIdentity::Studio(slug)) => {
+                                app_for_nav
+                                    .osi_platform()
+                                    .core()
+                                    .set_latched_main_studio(Some(slug));
+                                true
+                            }
+                            Err(_) => false,
+                        }
+                    });
+                }
                 #[cfg(not(target_os = "ios"))]
                 {
                     wb = wb.on_navigation(|url| desktop::allow_main_window_navigation(url.as_str()));
@@ -311,6 +456,12 @@ pub fn run() {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = &event {
             for url in urls {
+                let raw_url = url.as_str();
+                if raw_url.len() > MAX_OPENED_URL_LEN
+                    || raw_url.bytes().any(|b| b.is_ascii_control())
+                {
+                    continue;
+                }
                 let payload = if url.scheme() == "file" {
                     url.to_file_path().ok().map(|path| {
                         let ext = path
@@ -332,9 +483,9 @@ pub fn run() {
                     })
                 };
                 if let Some(ev) = payload {
-                    if let Ok(mut q) = app_handle.state::<PendingOpenFiles>().0.lock() {
-                        q.push(ev.clone());
-                    }
+                    app_handle
+                        .state::<PendingOpenFiles>()
+                        .push_bounded(ev.clone());
                     let _ = app_handle.emit_to("main", "osi:open-file", ev);
                 }
             }

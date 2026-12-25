@@ -627,6 +627,25 @@ export async function listenOsiEvent<T = unknown>(
   if (listen) {
     return listen<T>(eventName, (ev) => handler(ev.payload));
   }
+  const internals = window.__TAURI_INTERNALS__ as
+    | {
+        invoke?: RawInvoke;
+        transformCallback?: (cb: (ev: { payload: T }) => void) => number;
+        unregisterCallback?: (id: number) => void;
+      }
+    | undefined;
+  if (internals?.invoke && typeof internals.transformCallback === 'function') {
+    const handlerId = internals.transformCallback((ev) => handler(ev.payload));
+    const eventId = await internals.invoke<number>('plugin:event|listen', {
+      event: eventName,
+      target: { kind: 'Any' },
+      handler: handlerId,
+    });
+    return () => {
+      void internals.invoke?.('plugin:event|unlisten', { event: eventName, eventId }).catch(() => {});
+      internals.unregisterCallback?.(handlerId);
+    };
+  }
   const domHandler = (ev: Event) => {
     handler((ev as CustomEvent<T>).detail);
   };

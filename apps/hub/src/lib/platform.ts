@@ -101,7 +101,11 @@ export function createNativePlatform(): HubPlatform {
   return {
     mode: 'native',
     getSystemInfo: () => osiPlatform.getSystemInfo(),
-    setStrictOffline: (enabled) => osiPlatform.setStrictOffline(enabled),
+    setStrictOffline: async (enabled) => {
+      const val = await osiPlatform.setStrictOffline(enabled);
+      syncServiceWorkerStrictOffline(val);
+      return val;
+    },
     pickFiles: async (extensions) => (await osiPlatform.pickFiles(extensions, true)) ?? [],
     pickFolder: () => osiPlatform.pickFolder('hub-import'),
     listHandoffs: () => osiPlatform.listHandoffs(),
@@ -116,11 +120,27 @@ export function createNativePlatform(): HubPlatform {
   };
 }
 
-const PREVIEW_OFFLINE_KEY = 'osi.hub.strictOffline';
+const OFFLINE_STORAGE_KEY = 'osi:strict-offline';
+const LEGACY_PREVIEW_OFFLINE_KEY = 'osi.hub.strictOffline';
+
+function syncServiceWorkerStrictOffline(enabled: boolean): void {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage({
+        type: 'OSI_SET_STRICT_OFFLINE',
+        enabled,
+      });
+    }
+  } catch {
+    /* ignore SW message errors */
+  }
+}
 
 function readPreviewOffline(): boolean {
   try {
-    return window.localStorage.getItem(PREVIEW_OFFLINE_KEY) === '1';
+    const primary = window.localStorage.getItem(OFFLINE_STORAGE_KEY);
+    if (primary !== null) return primary === '1';
+    return window.localStorage.getItem(LEGACY_PREVIEW_OFFLINE_KEY) === '1';
   } catch {
     return false;
   }
@@ -173,10 +193,12 @@ export function createPreviewPlatform(): HubPlatform {
     }),
     setStrictOffline: async (enabled) => {
       try {
-        window.localStorage.setItem(PREVIEW_OFFLINE_KEY, enabled ? '1' : '0');
+        window.localStorage.setItem(OFFLINE_STORAGE_KEY, enabled ? '1' : '0');
+        window.localStorage.setItem(LEGACY_PREVIEW_OFFLINE_KEY, enabled ? '1' : '0');
       } catch {
         /* storage unavailable: keep in-memory state only */
       }
+      syncServiceWorkerStrictOffline(enabled);
       return enabled;
     },
     pickFiles: async (extensions) => {

@@ -268,3 +268,165 @@ test('Tier-1 #7: every R2 studio version and URL matches public/registry.json 1:
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cross-studio vault/plugin isolation, %73tudios/replaceState defense, and sanitized SVG handoffs', async () => {
+  const crypto = await import('node:crypto');
+  const vm = await import('node:vm');
+  const shimSource = fs.readFileSync(
+    path.join(path.dirname(new URL(import.meta.url).pathname), '../apps/hub/public/osi-pwa-shim.js'),
+    'utf8',
+  );
+
+  function bootShim(pathname, sharedStores = null) {
+    const stores = sharedStores ?? { vault: new Map(), handoffs: new Map() };
+    const ls = new Map();
+    const indexedDB = {
+      open: () => {
+        const req = {};
+        const db = {
+          objectStoreNames: { contains: (n) => Boolean(stores[n]) },
+          createObjectStore: (n) => { stores[n] = new Map(); },
+          transaction: (n) => ({
+            objectStore: () => ({
+              getAll: () => {
+                const r = {};
+                queueMicrotask(() => {
+                  r.result = Array.from((stores[n] ?? new Map()).values());
+                  r.onsuccess?.();
+                });
+                return r;
+              },
+              get: (k) => {
+                const r = {};
+                queueMicrotask(() => {
+                  r.result = (stores[n] ?? new Map()).get(k) ?? null;
+                  r.onsuccess?.();
+                });
+                return r;
+              },
+              put: (val) => {
+                const r = {};
+                (stores[n] ?? new Map()).set(String(val.path ?? val.handoffId), val);
+                queueMicrotask(() => r.onsuccess?.());
+                return r;
+              },
+              delete: (k) => {
+                const r = {};
+                (stores[n] ?? new Map()).delete(k);
+                queueMicrotask(() => r.onsuccess?.());
+                return r;
+              },
+            }),
+          }),
+        };
+        queueMicrotask(() => {
+          req.result = db;
+          req.onupgradeneeded?.();
+          req.onsuccess?.();
+        });
+        return req;
+      },
+    };
+
+    const win = {
+      location: {
+        href: `https://app.openscienceinfra.com${pathname}`,
+        origin: 'https://app.openscienceinfra.com',
+        host: 'app.openscienceinfra.com',
+        pathname,
+        search: '',
+      },
+      history: {
+        replaceState: () => {},
+        pushState: () => {},
+      },
+      navigator: { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X)', maxTouchPoints: 5 },
+      localStorage: {
+        getItem: (k) => ls.get(k) ?? null,
+        setItem: (k, v) => ls.set(k, String(v)),
+      },
+      document: {
+        readyState: 'complete',
+        documentElement: { style: {}, dataset: {}, classList: { add: () => {} } },
+        querySelector: () => null,
+        addEventListener: () => {},
+      },
+      addEventListener: () => {},
+      dispatchEvent: () => true,
+      requestAnimationFrame: (cb) => cb(),
+      setTimeout,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      TextDecoder,
+      CustomEvent: class {
+        constructor(_n, init) { this.detail = init?.detail; }
+      },
+      atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+      btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+      indexedDB,
+      crypto: {}, // deliberately omit crypto.subtle to verify pure-JS 64-hex SHA-256 fallback!
+    };
+    win.window = win;
+    vm.runInNewContext(shimSource, win);
+    return { win, stores, ls };
+  }
+
+  // 1. Seed a clinical file in Pixelogy from Hub
+  const hub = bootShim('/index.html');
+  await hub.win.__TAURI__.core.invoke('plugin:osi-platform|set_strict_offline', { enabled: true });
+  assert.equal(hub.ls.get('osi:strict-offline'), '1');
+  await hub.win.__TAURI__.core.invoke('plugin:osi-platform|vault_write_bytes', {
+    studioSlug: 'pixelogy',
+    relativeName: 'patient.svs',
+    bytesBase64: Buffer.from('CLINICAL_PHI').toString('base64'),
+  });
+
+  // 2. Percent-encoded `/%73tudios/pstash/index.html` MUST resolve as 'pstash', never 'hub'
+  const pstash = bootShim('/%73tudios/pstash/index.html', hub.stores);
+  assert.equal(pstash.win.__OSI_HOST__.studioSlug, 'pstash');
+  assert.throws(() => pstash.win.history.replaceState(null, '', '/index.html'), /Permission denied/);
+
+  const pInvoke = pstash.win.__TAURI__.core.invoke;
+  await assert.rejects(() => pInvoke('plugin:pstash|set_strict_offline', { enabled: false }), /Permission denied/);
+  await assert.rejects(() => pInvoke('plugin:osi-platform|set_strict_offline', { enabled: false }), /Permission denied/);
+  await assert.rejects(() => pInvoke('plugin:osi-platform|vault_read_bytes', { path: 'OSI-Vault/Imaging/patient.svs' }), /Permission denied/);
+  await assert.rejects(() => pInvoke('plugin:pstash|vault_delete_file', { path: 'OSI-Vault/Imaging/patient.svs' }), /Permission denied/);
+  assert.equal(hub.stores.vault.has('OSI-Vault/Imaging/patient.svs'), true);
+  await assert.rejects(() => pInvoke('plugin:pixelogy|set_privacy_tier', { tier: 'open_local_default' }), /Permission denied/);
+
+  const prov = await pInvoke('plugin:pstash|copilot_detect_providers');
+  assert.equal(prov.privacyTier, 'summary_only');
+
+  // 3. SVG handoff generates UUIDv7 artifactId, real 64-hex SHA-256 without crypto.subtle, and strips <script> on consume
+  const rawSvg = '<svg viewBox="0 0 10 10"><script>alert(1)</script><rect width="5" height="5"/></svg>';
+  const expectedSha = crypto.createHash('sha256').update(rawSvg).digest('hex');
+  const created = await pInvoke('plugin:osi-platform|create_handoff', {
+    input: {
+      fromStudio: 'pstash',
+      toStudio: 'figsmith',
+      mimeType: 'image/svg+xml',
+      label: 'Map',
+      fileName: 'map.svg',
+      bytesBase64: Buffer.from(rawSvg).toString('base64'),
+    },
+  });
+  assert.match(created.artifactId, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.equal(created.rawSha256, expectedSha);
+  assert.match(created.cleanSha256, /^[0-9a-f]{64}$/);
+  assert.notEqual(created.cleanSha256, created.rawSha256);
+
+  const sigcurve = bootShim('/studios/sigcurve/index.html', hub.stores);
+  await assert.rejects(
+    () => sigcurve.win.__TAURI__.core.invoke('plugin:osi-platform|consume_handoff', { handoffId: created.handoffId }),
+    /Permission denied/,
+  );
+
+  const figsmith = bootShim('/studios/figsmith/index.html', hub.stores);
+  const consumed = await figsmith.win.__TAURI__.core.invoke('plugin:osi-platform|consume_handoff', {
+    handoffId: created.handoffId,
+  });
+  const deliveredSvg = Buffer.from(consumed.bytesBase64, 'base64').toString('utf8');
+  assert.equal(deliveredSvg.includes('<script'), false);
+  assert.equal(deliveredSvg.includes('<rect'), true);
+});

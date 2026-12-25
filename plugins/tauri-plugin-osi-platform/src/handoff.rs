@@ -190,17 +190,215 @@ pub fn validate_payload_contract(contract: &str) -> Result<()> {
     }
 }
 
+fn is_svg_media(mime_type: &str, file_name: &str) -> bool {
+    let base_mime = mime_type.split(';').next().unwrap_or("").trim();
+    base_mime.eq_ignore_ascii_case("image/svg+xml")
+        || file_name.to_ascii_lowercase().ends_with(".svg")
+}
+
+fn is_svg_handoff(contract: Option<&str>, mime_type: &str, file_name: &str) -> bool {
+    contract.is_some_and(|c| c.starts_with("osi.panel.svg")) || is_svg_media(mime_type, file_name)
+}
+
 fn infer_payload_contract(mime_type: &str, file_name: &str) -> &'static str {
     let base_mime = mime_type.split(';').next().unwrap_or("").trim();
-    if base_mime.eq_ignore_ascii_case("image/svg+xml")
-        || file_name.to_ascii_lowercase().ends_with(".svg")
-    {
+    if is_svg_media(mime_type, file_name) {
         "osi.panel.svg/1"
     } else if base_mime.eq_ignore_ascii_case("image/png") {
         "osi.panel.png/1"
     } else {
         "osi.table/1"
     }
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
+}
+
+fn validate_no_host_path_in_label(label: &str) -> Result<()> {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.starts_with("file://")
+        || has_windows_drive_prefix(label.trim())
+        || ["/users/", "/var/", "/private/", "/home/", "/tmp/", "/etc/"]
+            .iter()
+            .any(|p| lower.starts_with(p))
+    {
+        return Err(Error::InvalidArgument(
+            "label must not embed absolute host file paths or file:// URIs".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_provenance_token(val: &str, field: &str) -> Result<()> {
+    let trimmed = val.trim();
+    if trimmed.is_empty()
+        || trimmed != val
+        || val.chars().any(char::is_control)
+        || val.starts_with('/')
+        || val.contains('\\')
+        || val.contains("..")
+        || has_windows_drive_prefix(val)
+        || val.to_ascii_lowercase().starts_with("file://")
+    {
+        return Err(Error::InvalidArgument(format!(
+            "{field} must be a non-empty relative identifier without host paths"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_handoff_calibration(cal: &Value) -> Result<()> {
+    const ALLOWED_KEYS: &[&str] = &[
+        "status",
+        "umPerPx",
+        "renderedWidthPx",
+        "renderedHeightPx",
+        "umPerExportedPx",
+        "source",
+        "originalUnit",
+    ];
+    let obj = cal
+        .as_object()
+        .ok_or_else(|| Error::InvalidArgument("calibration must be a JSON object".into()))?;
+    if !obj.keys().all(|k| ALLOWED_KEYS.contains(&k.as_str())) {
+        return Err(Error::InvalidArgument(
+            "calibration contains unsupported properties".into(),
+        ));
+    }
+    let status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::InvalidArgument("calibration.status is required".into()))?;
+    if !matches!(status, "measured" | "bound" | "refused") {
+        return Err(Error::InvalidArgument(format!(
+            "invalid calibration.status {status:?}"
+        )));
+    }
+    let um_val = obj
+        .get("umPerPx")
+        .ok_or_else(|| Error::InvalidArgument("calibration.umPerPx is required".into()))?;
+    match status {
+        "measured" => {
+            if !um_val.as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
+                return Err(Error::InvalidArgument(
+                    "measured calibration requires positive finite umPerPx".into(),
+                ));
+            }
+        }
+        "refused" => {
+            if !um_val.is_null() {
+                return Err(Error::InvalidArgument(
+                    "refused calibration requires umPerPx: null".into(),
+                ));
+            }
+        }
+        _ => {
+            if !(um_val.is_null() || um_val.as_f64().is_some_and(|n| n.is_finite() && n > 0.0)) {
+                return Err(Error::InvalidArgument(
+                    "bound calibration requires positive finite umPerPx or null".into(),
+                ));
+            }
+        }
+    }
+    if let Some(src) = obj.get("source") {
+        let s = src
+            .as_str()
+            .ok_or_else(|| Error::InvalidArgument("calibration.source must be a string".into()))?;
+        if !matches!(
+            s,
+            "ome_metadata" | "tiff_tags" | "user_confirmed" | "adapter_converted" | "missing"
+        ) {
+            return Err(Error::InvalidArgument(format!(
+                "invalid calibration.source {s:?}"
+            )));
+        }
+        if s == "missing" && (status != "refused" || !um_val.is_null()) {
+            return Err(Error::InvalidArgument(
+                "missing calibration source requires status='refused' and umPerPx=null".into(),
+            ));
+        }
+    }
+    if let Some(ou) = obj.get("originalUnit") {
+        let s = ou.as_str().ok_or_else(|| {
+            Error::InvalidArgument("calibration.originalUnit must be a string".into())
+        })?;
+        if !matches!(s, "um_per_px" | "px_per_um") {
+            return Err(Error::InvalidArgument(format!(
+                "invalid calibration.originalUnit {s:?}"
+            )));
+        }
+    }
+    for dim_key in ["renderedWidthPx", "renderedHeightPx"] {
+        if let Some(v) = obj.get(dim_key) {
+            if !v.as_u64().is_some_and(|n| n >= 1) {
+                return Err(Error::InvalidArgument(format!(
+                    "calibration.{dim_key} must be a positive integer"
+                )));
+            }
+        }
+    }
+    if let Some(v) = obj.get("umPerExportedPx") {
+        if !v.as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
+            return Err(Error::InvalidArgument(
+                "calibration.umPerExportedPx must be a positive finite number".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_handoff_style_contract(sc: &Value) -> Result<()> {
+    const ALLOWED_KEYS: &[&str] = &["paletteId", "fontFloorPt", "journalPreset", "paletteColors"];
+    let obj = sc
+        .as_object()
+        .ok_or_else(|| Error::InvalidArgument("styleContract must be a JSON object".into()))?;
+    if !obj.keys().all(|k| ALLOWED_KEYS.contains(&k.as_str())) {
+        return Err(Error::InvalidArgument(
+            "styleContract contains unsupported properties".into(),
+        ));
+    }
+    let palette_id = obj
+        .get("paletteId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if palette_id.is_empty() || palette_id.chars().any(char::is_control) {
+        return Err(Error::InvalidArgument(
+            "styleContract.paletteId must be a non-empty string".into(),
+        ));
+    }
+    if !obj
+        .get("fontFloorPt")
+        .and_then(Value::as_f64)
+        .is_some_and(|n| n.is_finite() && n >= 7.0)
+    {
+        return Err(Error::InvalidArgument(
+            "styleContract.fontFloorPt must be >= 7".into(),
+        ));
+    }
+    if let Some(jp) = obj.get("journalPreset") {
+        if !jp.as_str().is_some_and(|s| !s.trim().is_empty() && !s.chars().any(char::is_control)) {
+            return Err(Error::InvalidArgument(
+                "styleContract.journalPreset must be a non-empty string".into(),
+            ));
+        }
+    }
+    if let Some(cols) = obj.get("paletteColors") {
+        let arr = cols.as_array().ok_or_else(|| {
+            Error::InvalidArgument("styleContract.paletteColors must be an array".into())
+        })?;
+        if !arr
+            .iter()
+            .all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+        {
+            return Err(Error::InvalidArgument(
+                "styleContract.paletteColors items must be non-empty strings".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Serializes any JSON value canonically per RFC 8785 (JCS): keys sorted per UTF-16 code unit,
@@ -403,42 +601,137 @@ fn validate_safe_file_name(file_name: &str) -> Result<()> {
     Ok(())
 }
 
+fn read_receipt_consumed_at(vault: &Vault, dir: &Path, consumer: &str) -> Result<Option<String>> {
+    let handoff_root = vault.folder_dir(HANDOFF_FOLDER);
+    let receipt_path = dir.join(RECEIPTS_DIR).join(format!("{consumer}.json"));
+    match fs::symlink_metadata(&receipt_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Io(e)),
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Error::PathTraversal(format!(
+                    "{} is a symbolic link",
+                    receipt_path.display()
+                )));
+            }
+            vault.ensure_within(&handoff_root, &receipt_path)?;
+            let raw = fs::read(&receipt_path)?;
+            let val: Value = serde_json::from_slice(&raw)?;
+            Ok(val
+                .get("consumedAtIso")
+                .and_then(Value::as_str)
+                .map(str::to_owned))
+        }
+    }
+}
+
+/// Returns `(from_studio, to_studio)` for caller read-access checks on `Handoff/<uuid>/...`.
+pub fn handoff_participants(vault: &Vault, id: &uuid::Uuid) -> Result<(String, String)> {
+    match read_loaded(vault, id)? {
+        LoadedHandoff::V2(env, _) => Ok((env.from_app, env.to_app)),
+        LoadedHandoff::V1(rec) => Ok((rec.from_studio, rec.to_studio)),
+    }
+}
+
 fn read_loaded(vault: &Vault, id: &uuid::Uuid) -> Result<LoadedHandoff> {
     let id = id.hyphenated().to_string();
-    let dir = vault.folder_dir(HANDOFF_FOLDER).join(&id);
+    let handoff_root = vault.folder_dir(HANDOFF_FOLDER);
+    let dir = handoff_root.join(&id);
+    vault.ensure_within(&handoff_root, &dir)?;
     let env_path = dir.join(ENVELOPE_NAME);
 
-    if env_path.exists() {
-        let raw = fs::read(&env_path)?;
-        let env: HandoffEnvelopeV2 = serde_json::from_slice(&raw)?;
-        if env.schema_version != HANDOFF_SCHEMA_V2 {
-            return Err(Error::InvalidArgument(format!(
-                "invalid v2 schemaVersion {:?} in {id}",
-                env.schema_version
-            )));
+    match fs::symlink_metadata(&env_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(Error::PathTraversal(format!(
+                    "{} is a symbolic link",
+                    env_path.display()
+                )));
+            }
+            vault.ensure_within(&handoff_root, &env_path)?;
+            let raw = fs::read(&env_path)?;
+            let raw_val: Value = serde_json::from_slice(&raw)?;
+            if canonical_json(&raw_val).as_bytes() != raw.as_slice() {
+                return Err(Error::InvalidArgument(format!(
+                    "non-canonical v2 envelope.json in {id}"
+                )));
+            }
+            let mut env: HandoffEnvelopeV2 = serde_json::from_value(raw_val)?;
+            if env.schema_version != HANDOFF_SCHEMA_V2 {
+                return Err(Error::InvalidArgument(format!(
+                    "invalid v2 schemaVersion {:?} in {id}",
+                    env.schema_version
+                )));
+            }
+            if env.handoff_id != id {
+                return Err(Error::InvalidArgument(format!(
+                    "manifest id mismatch in {id}"
+                )));
+            }
+            validate_studio_id(&env.from_app, "fromApp")?;
+            validate_studio_id(&env.to_app, "toApp")?;
+            validate_safe_file_name(&env.file_name)?;
+            validate_payload_contract(&env.payload_contract)?;
+            validate_sha256_hex(&env.raw_sha256, "rawSha256")?;
+            if let Some(ref clean) = env.clean_sha256 {
+                validate_sha256_hex(clean, "cleanSha256")?;
+            }
+            if is_svg_handoff(Some(&env.payload_contract), &env.mime_type, &env.file_name) {
+                if !env.payload_contract.starts_with("osi.panel.svg") {
+                    return Err(Error::InvalidArgument(format!(
+                        "SVG handoff {id} has non-SVG payloadContract {:?}",
+                        env.payload_contract
+                    )));
+                }
+                if env.clean_sha256.is_none() {
+                    return Err(Error::InvalidArgument(format!(
+                        "SVG handoff {id} is missing cleanSha256"
+                    )));
+                }
+            }
+            let bridge_path = dir.join(BRIDGE_META_NAME);
+            let sidecar = match fs::symlink_metadata(&bridge_path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => BridgeSidecar::default(),
+                Err(e) => return Err(Error::Io(e)),
+                Ok(bm) => {
+                    if bm.file_type().is_symlink() {
+                        return Err(Error::PathTraversal(format!(
+                            "{} is a symbolic link",
+                            bridge_path.display()
+                        )));
+                    }
+                    vault.ensure_within(&handoff_root, &bridge_path)?;
+                    fs::read(&bridge_path)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<BridgeSidecar>(&b).ok())
+                        .unwrap_or_default()
+                }
+            };
+            if env.consumed_at_iso.is_none() {
+                env.consumed_at_iso = read_receipt_consumed_at(vault, &dir, &env.to_app)?;
+            }
+            return Ok(LoadedHandoff::V2(env, sidecar));
         }
-        if env.handoff_id != id {
-            return Err(Error::InvalidArgument(format!(
-                "manifest id mismatch in {id}"
-            )));
-        }
-        validate_safe_file_name(&env.file_name)?;
-        validate_payload_contract(&env.payload_contract)?;
-        validate_sha256_hex(&env.raw_sha256, "rawSha256")?;
-        let sidecar = fs::read(dir.join(BRIDGE_META_NAME))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<BridgeSidecar>(&b).ok())
-            .unwrap_or_default();
-        return Ok(LoadedHandoff::V2(env, sidecar));
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::Io(e)),
     }
 
-    let raw = fs::read(dir.join(MANIFEST_NAME)).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            Error::NotFound(format!("handoff {id}"))
-        } else {
-            Error::Io(e)
+    let manifest_path = dir.join(MANIFEST_NAME);
+    match fs::symlink_metadata(&manifest_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(Error::NotFound(format!("handoff {id}")));
         }
-    })?;
+        Err(e) => return Err(Error::Io(e)),
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(Error::PathTraversal(format!(
+                "{} is a symbolic link",
+                manifest_path.display()
+            )));
+        }
+        Ok(_) => {}
+    }
+    vault.ensure_within(&handoff_root, &manifest_path)?;
+    let raw = fs::read(&manifest_path)?;
     let rec: HandoffRecordV1 = serde_json::from_slice(&raw)?;
     if rec.handoff_id != id {
         return Err(Error::InvalidArgument(format!(
@@ -473,6 +766,19 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
         return Err(Error::InvalidArgument(format!(
             "label must be <= {MAX_LABEL_CHARS} chars with no control characters"
         )));
+    }
+    validate_no_host_path_in_label(&input.label)?;
+    if let Some(ref run_id) = input.run_id {
+        validate_provenance_token(run_id, "runId")?;
+    }
+    if let Some(ref design_ref) = input.design_ref {
+        validate_provenance_token(design_ref, "designRef")?;
+    }
+    if let Some(ref cal) = input.calibration {
+        validate_handoff_calibration(cal)?;
+    }
+    if let Some(ref sc) = input.style_contract {
+        validate_handoff_style_contract(sc)?;
     }
     if let Some(meta) = &input.metadata {
         if !(meta.is_object() || meta.is_null()) {
@@ -541,6 +847,13 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
     let mut payload_contract = input
         .payload_contract
         .unwrap_or_else(|| infer_payload_contract(&input.mime_type, &file_name).to_string());
+    if is_svg_media(&input.mime_type, &file_name) && !payload_contract.starts_with("osi.panel.svg")
+    {
+        return Err(Error::InvalidArgument(
+            "SVG payload requires osi.panel.svg/1 or osi.panel.svg-raster/1 payloadContract"
+                .into(),
+        ));
+    }
     let clean_sha256 = if payload_contract.starts_with("osi.panel.svg") {
         let sanitized = svg_firewall::sanitize_svg(&bytes)?;
         if !sanitized.dropped_visuals.is_empty() {
@@ -638,17 +951,37 @@ pub fn create(vault: &Vault, input: CreateHandoffInput) -> Result<HandoffPayload
     Ok(payload_from_v2(vault, envelope, sidecar))
 }
 
-/// `consume_handoff`: verifies payload size & `rawSha256` (v2), stamps receipt/consumedAtIso
-/// on first read, and returns the payload bytes. Supports both v2 (`envelope.json` + `payload/`)
-/// and legacy v1 (`handoff.json`).
+/// `consume_handoff`: verifies payload size, `rawSha256`, and (for SVG) runs `svg_firewall`
+/// + verifies `cleanSha256`, returning sanitized SVG bytes without mutating `envelope.json`
+/// (consumption timestamp is recorded exclusively in `receipts/<consumer>.json`).
 pub fn consume(vault: &Vault, handoff_id: &str) -> Result<(HandoffPayload, Vec<u8>)> {
+    consume_for_caller(vault, handoff_id, None)
+}
+
+/// Caller-aware `consume_handoff`: when `expected_consumer` is `Some(studio_slug)`, verifies
+/// `to_studio == studio_slug` BEFORE reading payload bytes or writing any consumption receipt.
+pub fn consume_for_caller(
+    vault: &Vault,
+    handoff_id: &str,
+    expected_consumer: Option<&str>,
+) -> Result<(HandoffPayload, Vec<u8>)> {
     let id = parse_handoff_id(handoff_id)?;
     let loaded = read_loaded(vault, &id)?;
+    let handoff_root = vault.folder_dir(HANDOFF_FOLDER);
     match loaded {
         LoadedHandoff::V2(mut env, sidecar) => {
-            let dir = vault.folder_dir(HANDOFF_FOLDER).join(&env.handoff_id);
+            if let Some(caller) = expected_consumer {
+                if !env.to_app.eq_ignore_ascii_case(caller) {
+                    return Err(Error::PermissionDenied(format!(
+                        "handoff {handoff_id} is addressed to {:?}, not {caller:?}",
+                        env.to_app
+                    )));
+                }
+            }
+            let dir = handoff_root.join(&env.handoff_id);
+            vault.ensure_within(&handoff_root, &dir)?;
             let payload_path = dir.join(PAYLOAD_DIR).join(&env.file_name);
-            vault.ensure_within(&vault.folder_dir(HANDOFF_FOLDER), &payload_path)?;
+            vault.ensure_within(&handoff_root, &payload_path)?;
             let bytes = fs::read(&payload_path)?;
             if bytes.len() as u64 != env.size_bytes {
                 return Err(Error::InvalidArgument(format!(
@@ -664,28 +997,69 @@ pub fn consume(vault: &Vault, handoff_id: &str) -> Result<(HandoffPayload, Vec<u
                     env.raw_sha256
                 )));
             }
+            let delivered_bytes =
+                if is_svg_handoff(Some(&env.payload_contract), &env.mime_type, &env.file_name) {
+                    if !env.payload_contract.starts_with("osi.panel.svg") {
+                        return Err(Error::InvalidArgument(
+                            "SVG handoff requires osi.panel.svg/1 or osi.panel.svg-raster/1"
+                                .into(),
+                        ));
+                    }
+                    let sanitized = svg_firewall::sanitize_svg(&bytes)?;
+                    if !sanitized.dropped_visuals.is_empty() {
+                        return Err(Error::InvalidArgument(format!(
+                            "SVG uses features the firewall cannot keep: {}",
+                            sanitized.dropped_visuals.join(", ")
+                        )));
+                    }
+                    if sanitized.has_raster && env.payload_contract == "osi.panel.svg/1" {
+                        return Err(Error::InvalidArgument(
+                            "SVG embeds pixels; use osi.panel.svg-raster/1".into(),
+                        ));
+                    }
+                    if env.clean_sha256.as_deref() != Some(sanitized.clean_sha256.as_str()) {
+                        return Err(Error::InvalidArgument(format!(
+                            "handoff {handoff_id} cleanSha256 mismatch"
+                        )));
+                    }
+                    sanitized.clean.into_bytes()
+                } else {
+                    bytes
+                };
             let receipts_dir = dir.join(RECEIPTS_DIR);
+            vault.ensure_within(&handoff_root, &receipts_dir)?;
             fs::create_dir_all(&receipts_dir)?;
             let receipt_path = receipts_dir.join(format!("{}.json", env.to_app));
+            vault.ensure_within(&handoff_root, &receipt_path)?;
             if env.consumed_at_iso.is_none() {
-                let ts = now_iso();
-                env.consumed_at_iso = Some(ts.clone());
-                write_envelope_v2(&dir, &env)?;
-                if !receipt_path.exists() {
+                if let Some(existing_ts) = read_receipt_consumed_at(vault, &dir, &env.to_app)? {
+                    env.consumed_at_iso = Some(existing_ts);
+                } else {
+                    let ts = now_iso();
                     let receipt = json!({
                         "handoffId": env.handoff_id,
                         "consumer": env.to_app,
                         "consumedAtIso": ts,
                     });
                     atomic_write(&receipt_path, canonical_json(&receipt).as_bytes())?;
+                    env.consumed_at_iso = Some(ts);
                 }
             }
-            Ok((payload_from_v2(vault, env, sidecar), bytes))
+            Ok((payload_from_v2(vault, env, sidecar), delivered_bytes))
         }
         LoadedHandoff::V1(mut rec) => {
-            let dir = vault.folder_dir(HANDOFF_FOLDER).join(&rec.handoff_id);
+            if let Some(caller) = expected_consumer {
+                if !rec.to_studio.eq_ignore_ascii_case(caller) {
+                    return Err(Error::PermissionDenied(format!(
+                        "handoff {handoff_id} is addressed to {:?}, not {caller:?}",
+                        rec.to_studio
+                    )));
+                }
+            }
+            let dir = handoff_root.join(&rec.handoff_id);
+            vault.ensure_within(&handoff_root, &dir)?;
             let payload_path = dir.join(&rec.file_name);
-            vault.ensure_within(&vault.folder_dir(HANDOFF_FOLDER), &payload_path)?;
+            vault.ensure_within(&handoff_root, &payload_path)?;
             let bytes = fs::read(&payload_path)?;
             if bytes.len() as u64 != rec.size_bytes {
                 return Err(Error::InvalidArgument(format!(
@@ -694,11 +1068,25 @@ pub fn consume(vault: &Vault, handoff_id: &str) -> Result<(HandoffPayload, Vec<u
                     rec.size_bytes
                 )));
             }
+            let delivered_bytes = if is_svg_handoff(None, &rec.mime_type, &rec.file_name) {
+                let sanitized = svg_firewall::sanitize_svg(&bytes)?;
+                if !sanitized.dropped_visuals.is_empty() {
+                    return Err(Error::InvalidArgument(format!(
+                        "SVG uses features the firewall cannot keep: {}",
+                        sanitized.dropped_visuals.join(", ")
+                    )));
+                }
+                sanitized.clean.into_bytes()
+            } else {
+                bytes
+            };
             if rec.consumed_at_iso.is_none() {
+                let manifest_path = dir.join(MANIFEST_NAME);
+                vault.ensure_within(&handoff_root, &manifest_path)?;
                 rec.consumed_at_iso = Some(now_iso());
                 write_manifest_v1(&dir, &rec)?;
             }
-            Ok((payload_from_v1(vault, rec), bytes))
+            Ok((payload_from_v1(vault, rec), delivered_bytes))
         }
     }
 }
@@ -819,8 +1207,27 @@ mod tests {
         assert_eq!(listed, vec![created.clone()]);
         assert!(list(&v, Some("sigcurve")).unwrap().is_empty());
 
+        let env_before_consume = fs::read(
+            v.root()
+                .join("Handoff")
+                .join(&created.handoff_id)
+                .join(ENVELOPE_NAME),
+        )
+        .unwrap();
+        let expected_sanitized = svg_firewall::sanitize_svg(b"<svg/>").unwrap().clean;
         let (payload, bytes) = consume(&v, &created.handoff_id).unwrap();
-        assert_eq!(bytes, b"<svg/>");
+        assert_eq!(bytes, expected_sanitized.as_bytes());
+        assert_eq!(
+            fs::read(
+                v.root()
+                    .join("Handoff")
+                    .join(&created.handoff_id)
+                    .join(ENVELOPE_NAME)
+            )
+            .unwrap(),
+            env_before_consume,
+            "envelope.json must remain byte-for-byte immutable on consume()"
+        );
         assert_eq!(payload.metadata, created.metadata);
         let consumed_at = payload
             .consumed_at_iso
@@ -1041,12 +1448,26 @@ mod tests {
             env_raw
         );
 
+        // Consume MUST return sanitized SVG bytes (with `<script>` completely stripped!)
+        let (_, consumed_pretty) = consume(&v, &created.handoff_id).unwrap();
+        let consumed_str = std::str::from_utf8(&consumed_pretty).unwrap();
+        assert_eq!(consumed_str, sanitized.clean);
+        assert!(
+            !consumed_str.contains("<script"),
+            "consume() must NEVER return raw <script> SVG bytes: {consumed_str}"
+        );
+
+        // SVG contract/MIME/extension mismatch MUST be rejected on create()
+        let mut mismatch_contract = input("figsmith", "evil.svg", b"<svg><script>alert(1)</script></svg>");
+        mismatch_contract.payload_contract = Some("osi.table/1".into());
+        assert!(create(&v, mismatch_contract).is_err());
+
         // Unsupported visual feature (<switch>) must be refused
         let bad_svg = b"<svg viewBox=\"0 0 10 10\"><switch><rect width=\"5\" height=\"5\"/></switch></svg>";
         assert!(create(&v, input("figsmith", "bad.svg", bad_svg)).is_err());
 
         // Raster-embedded SVG rejected under osi.panel.svg/1, accepted under osi.panel.svg-raster/1
-        let raster_svg = b"<svg viewBox=\"0 0 10 10\"><image href=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==\" width=\"10\" height=\"10\"/></svg>";
+        let raster_svg = b"<svg viewBox=\"0 0 10 10\"><image href=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC\" width=\"10\" height=\"10\"/></svg>";
         let mut bad_raster = input("figsmith", "density.svg", raster_svg);
         bad_raster.payload_contract = Some("osi.panel.svg/1".into());
         assert!(create(&v, bad_raster).is_err());
@@ -1067,7 +1488,10 @@ mod tests {
         fs::rename(v.root(), &moved_root).unwrap();
         let moved = Vault::open(&moved_root).unwrap();
         let (payload, bytes) = consume(&moved, &created.handoff_id).unwrap();
-        assert_eq!(bytes, b"<svg/>");
+        assert_eq!(
+            bytes,
+            svg_firewall::sanitize_svg(b"<svg/>").unwrap().clean.as_bytes()
+        );
         assert!(Path::new(&payload.file_path).starts_with(moved.root()));
     }
 

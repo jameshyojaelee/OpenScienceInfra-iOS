@@ -12,6 +12,57 @@ const CACHE_NAME = 'osi-pwa-v10';
 const R2_BUNDLE_CACHE_NAME = 'osi-r2-bundles-v1';
 const CHUNK_CACHE_NAME = 'osi-chunks-v1';
 const R2_BUNDLES_ORIGIN = 'https://bundles.openscienceinfra.com';
+const STRICT_OFFLINE_STATE_PATH = '/__osi_state__/strict-offline';
+
+let strictOfflineMemo = null;
+
+async function isStrictOffline() {
+  if (typeof strictOfflineMemo === 'boolean') return strictOfflineMemo;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const res = await cache.match(STRICT_OFFLINE_STATE_PATH);
+    if (res) {
+      const txt = await res.text();
+      strictOfflineMemo = txt.trim() === '1';
+      return strictOfflineMemo;
+    }
+  } catch {
+    // ignore cache open errors
+  }
+  strictOfflineMemo = false;
+  return false;
+}
+
+async function setStrictOfflineState(enabled) {
+  strictOfflineMemo = Boolean(enabled);
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.put(
+      STRICT_OFFLINE_STATE_PATH,
+      new Response(strictOfflineMemo ? '1' : '0', {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      }),
+    );
+  } catch {
+    // ignore persistence errors
+  }
+}
+
+function strictOfflineBlockedResponse() {
+  return new Response('Offline (Strict Offline Mode enforced)', {
+    status: 503,
+    statusText: 'Strict Offline Mode',
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+  });
+}
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (data && data.type === 'OSI_SET_STRICT_OFFLINE') {
+    event.waitUntil(setStrictOfflineState(Boolean(data.enabled)));
+  }
+});
 
 const CORE_PRECACHE = [
   '/',
@@ -66,6 +117,16 @@ async function getChunkManifestIfNeeded() {
     return null;
   }
   if (!chunkManifestPromise) {
+    if (await isStrictOffline()) {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match('/chunk-manifest.json');
+      if (!cached) return null;
+      const manifest = await cached.json().catch(() => ({}));
+      const hasEntries =
+        manifest && typeof manifest === 'object' && Object.keys(manifest).length > 0;
+      chunkManifestHasEntries = hasEntries;
+      return hasEntries ? manifest : null;
+    }
     chunkManifestPromise = fetch('/chunk-manifest.json', { cache: 'no-cache', redirect: 'follow' })
       .then((res) => (res.ok ? res.json() : {}))
       .then((manifest) => {
@@ -122,6 +183,9 @@ async function respondFromChunks(request, entry) {
   const chunkCache = await caches.open(CHUNK_CACHE_NAME);
   const cached = await chunkCache.match(request.url);
   if (cached) return cached;
+  if (await isStrictOffline()) {
+    return strictOfflineBlockedResponse();
+  }
 
   const buffers = await Promise.all(
     entry.parts.map(async (partUrl) => {
@@ -158,6 +222,9 @@ async function handleR2BundleFetch(request) {
   const cache = await caches.open(R2_BUNDLE_CACHE_NAME);
   const cached = await cache.match(request);
   if (cached) return cleanResponse(cached);
+  if (await isStrictOffline()) {
+    return strictOfflineBlockedResponse();
+  }
 
   try {
     const fresh = await fetch(request, { redirect: 'follow', mode: 'cors' });
@@ -202,6 +269,25 @@ self.addEventListener('fetch', (event) => {
 
       const isNav = request.mode === 'navigate' || url.pathname.endsWith('.html');
       const cache = await caches.open(CACHE_NAME);
+      const offline = await isStrictOffline();
+
+      if (offline) {
+        if (url.pathname === '/registry.json') {
+          const cachedReg = await cache.match('/registry.json');
+          return cachedReg ? cleanResponse(cachedReg) : strictOfflineBlockedResponse();
+        }
+        if (isNav) {
+          const canonical = canonicalizeHtmlUrl(request.url);
+          const canonicalPathKey = new URL(canonical).pathname;
+          const fallback =
+            (await cache.match(canonicalPathKey)) ||
+            (await cache.match(canonical)) ||
+            (await cache.match('/'));
+          return fallback ? cleanResponse(fallback) : strictOfflineBlockedResponse();
+        }
+        const cachedAsset = await cache.match(request);
+        return cachedAsset ? cleanResponse(cachedAsset) : strictOfflineBlockedResponse();
+      }
 
       // Network-first for `/registry.json` so fresh signed catalogs land immediately
       if (url.pathname === '/registry.json') {

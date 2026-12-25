@@ -126,7 +126,13 @@ function writeFileAtomic(filePath, content, { mode = null, force = true } = {}) 
   if (!force && pathExistsStrict(filePath)) {
     throw new Error(`Refusing to overwrite existing file ${filePath}; pass --force to overwrite`);
   }
+  if (pathExistsStrict(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
+    throw new Error(`Refusing to overwrite symbolic link target ${filePath}`);
+  }
   const dir = path.dirname(filePath);
+  if (pathExistsStrict(dir) && fs.lstatSync(dir).isSymbolicLink()) {
+    throw new Error(`Refusing to write inside symbolic link directory ${dir}`);
+  }
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = path.join(
     dir,
@@ -179,7 +185,8 @@ export function validateStudioVersion(version) {
 
 /**
  * Resolve `path.resolve(baseDir, ...segments)` and guarantee the target sits strictly inside
- * `path.resolve(baseDir) + path.sep` BEFORE any `fs.rmSync` or file write.
+ * `path.resolve(baseDir) + path.sep` (with zero symlinks on `baseDir` or any existing path
+ * prefix inside `baseDir`) BEFORE any `fs.rmSync` or file write.
  */
 export function assertContainedPath(baseDir, ...segments) {
   const resolvedBase = path.resolve(baseDir);
@@ -189,6 +196,32 @@ export function assertContainedPath(baseDir, ...segments) {
     throw new Error(
       `Refusing to touch path outside output directory: ${resolvedTarget} (root: ${resolvedBase})`,
     );
+  }
+  if (pathExistsStrict(resolvedBase)) {
+    const baseStat = fs.lstatSync(resolvedBase);
+    if (baseStat.isSymbolicLink()) {
+      throw new Error(`Refusing to use symbolic link output root: ${resolvedBase}`);
+    }
+    const realBase = fs.realpathSync(resolvedBase);
+    const realPrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
+    const relParts = path.relative(resolvedBase, resolvedTarget).split(path.sep).filter(Boolean);
+    let cur = resolvedBase;
+    for (const part of relParts) {
+      cur = path.join(cur, part);
+      if (!pathExistsStrict(cur)) break;
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink()) {
+        throw new Error(
+          `Refusing to touch symbolic link inside output directory: ${cur} (root: ${resolvedBase})`,
+        );
+      }
+      const realCur = fs.realpathSync(cur);
+      if (realCur !== realBase && !realCur.startsWith(realPrefix)) {
+        throw new Error(
+          `Refusing to touch path escaping real output directory: ${realCur} (root: ${realBase})`,
+        );
+      }
+    }
   }
   return resolvedTarget;
 }
@@ -229,11 +262,28 @@ export function assertProductionUploadKeyset(keyset, { keysDir } = {}) {
     }
     const resolvedDir = path.resolve(keysDir);
     const privPath = path.join(resolvedDir, 'keyset.private.json');
-    if (!fs.existsSync(resolvedDir) || !fs.statSync(resolvedDir).isDirectory()) {
+    if (!pathExistsStrict(resolvedDir)) {
       throw new Error(`Refusing --upload: --keys-dir does not exist: ${resolvedDir}`);
     }
-    if (!fs.existsSync(privPath) || !fs.statSync(privPath).isFile()) {
+    const dirStat = fs.lstatSync(resolvedDir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(
+        `Refusing --upload: --keys-dir must be a real directory (not a symlink): ${resolvedDir}`,
+      );
+    }
+    if (!pathExistsStrict(privPath)) {
       throw new Error(`Refusing --upload: keyset.private.json not found in ${resolvedDir}`);
+    }
+    const privStat = fs.lstatSync(privPath);
+    if (privStat.isSymbolicLink() || !privStat.isFile()) {
+      throw new Error(
+        `Refusing --upload: keyset.private.json must be a regular file (not a symlink): ${privPath}`,
+      );
+    }
+    if (process.platform !== 'win32' && (privStat.mode & 0o077) !== 0) {
+      throw new Error(
+        `Refusing --upload: keyset.private.json has insecure permissions 0${(privStat.mode & 0o777).toString(8)} (must be 0600 / owner-only)`,
+      );
     }
   }
   if (!keyset || typeof keyset !== 'object' || !keyset.keys || !keyset.roles) {
@@ -482,6 +532,12 @@ export function verifyR2Parity({ repoRoot = REPO_ROOT } = {}) {
     }
     if (pinned.bundleSha256 !== app.platforms?.['web-r2']?.sha256) {
       mismatches.push(`${app.id}: lock bundleSha256 != registry web-r2 sha256`);
+    }
+    if (pinned.bundleSha256 !== app.platforms?.['web-github-pages']?.sha256) {
+      mismatches.push(`${app.id}: lock bundleSha256 != registry web-github-pages sha256`);
+    }
+    if (pinned.bundleSha256 !== app.manifestSha256) {
+      mismatches.push(`${app.id}: lock bundleSha256 != registry manifestSha256`);
     }
     if (pinned.gitCommit !== app.provenance?.commit) {
       mismatches.push(`${app.id}: lock gitCommit ${pinned.gitCommit} != registry commit ${app.provenance?.commit}`);
@@ -902,8 +958,7 @@ export function buildR2BundlesPackage({
 
   for (const mf of metaFiles) {
     const absPath = assertContainedPath(resolvedOutDir, mf.key);
-    fs.mkdirSync(path.dirname(absPath), { recursive: true });
-    fs.writeFileSync(absPath, mf.bytes);
+    writeFileAtomic(absPath, mf.bytes, { force: true });
     uploadObjects.push({
       key: mf.key,
       localPath: absPath,
@@ -920,13 +975,15 @@ export function buildR2BundlesPackage({
   for (const keyId of activeKeyset.roles.targets.keyIds) {
     trustedKeysMap[keyId] = Array.from(Buffer.from(activeKeyset.keys[keyId].publicKeyHex, 'hex'));
   }
-  fs.writeFileSync(
+  writeFileAtomic(
     assertContainedPath(resolvedOutDir, 'trusted_keys.json'),
     JSON.stringify(trustedKeysMap, null, 2) + '\n',
+    { force: true },
   );
-  fs.writeFileSync(
+  writeFileAtomic(
     assertContainedPath(resolvedOutDir, 'root.fingerprint.txt'),
     rootFingerprint + '\n',
+    { force: true },
   );
 
   const keysetDeterministic =
@@ -949,7 +1006,7 @@ export function buildR2BundlesPackage({
     objects: uploadObjects,
   };
   const uploadPlanPath = assertContainedPath(resolvedOutDir, 'r2-bundles-upload-manifest.json');
-  fs.writeFileSync(uploadPlanPath, JSON.stringify(uploadPlan, null, 2) + '\n');
+  writeFileAtomic(uploadPlanPath, JSON.stringify(uploadPlan, null, 2) + '\n', { force: true });
 
   return {
     outDir: resolvedOutDir,
@@ -997,6 +1054,15 @@ export function publishR2Bundles(
     );
   }
 
+  if (
+    uploadPlan.parityVerified !== true ||
+    (Array.isArray(uploadPlan.parityMismatches) && uploadPlan.parityMismatches.length > 0)
+  ) {
+    throw new Error(
+      `Refusing --upload: bundle digest parity is not verified (parityVerified=${uploadPlan.parityVerified}, mismatches=${uploadPlan.parityMismatches?.length ?? 0})`,
+    );
+  }
+
   if (!env.CLOUDFLARE_API_TOKEN || !env.CLOUDFLARE_ACCOUNT_ID) {
     throw new Error(
       'Cannot run --upload without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID environment variables',
@@ -1021,19 +1087,42 @@ export function publishR2Bundles(
 // CLI Entrypoint
 // -------------------------------------------------------------------------------------------------
 
+const BOOLEAN_CLI_FLAGS = new Set([
+  'upload',
+  'keygen',
+  'force',
+  'strict-parity',
+  'metadata-only',
+  'allow-missing-bundles',
+]);
+
 function parseArgs(argv) {
   const opts = {};
+  const revoked = [];
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith('--')) continue;
     const key = arg.slice(2);
+    if (BOOLEAN_CLI_FLAGS.has(key)) {
+      opts[key] = true;
+      continue;
+    }
     const next = argv[i + 1];
     if (next && !next.startsWith('--')) {
-      opts[key] = next;
+      if (key === 'revoked') {
+        for (const item of next.split(',').map((s) => s.trim()).filter(Boolean)) {
+          revoked.push(item);
+        }
+      } else {
+        opts[key] = next;
+      }
       i += 1;
     } else {
       opts[key] = true;
     }
+  }
+  if (revoked.length > 0) {
+    opts.revoked = revoked;
   }
   return opts;
 }
@@ -1043,6 +1132,11 @@ function resolveCliKeyset(opts) {
   const keysDirOpt = typeof opts['keys-dir'] === 'string' ? opts['keys-dir'] : null;
 
   if (upload) {
+    if (opts['metadata-only'] || opts['allow-missing-bundles']) {
+      throw new Error(
+        'Refusing --upload: --metadata-only and --allow-missing-bundles cannot be combined with production --upload',
+      );
+    }
     if (opts.seed !== undefined) {
       throw new Error('Refusing --upload: --seed cannot be used with production --upload');
     }
@@ -1053,8 +1147,23 @@ function resolveCliKeyset(opts) {
     }
     const resolvedDir = path.resolve(keysDirOpt);
     const privPath = path.join(resolvedDir, 'keyset.private.json');
-    if (!fs.existsSync(privPath)) {
+    if (!pathExistsStrict(resolvedDir)) {
+      throw new Error(
+        `Refusing --upload: keyset.private.json not found (--keys-dir does not exist: ${resolvedDir})`,
+      );
+    }
+    if (fs.lstatSync(resolvedDir).isSymbolicLink()) {
+      throw new Error(
+        `Refusing --upload: --keys-dir must not be a symlink: ${resolvedDir}`,
+      );
+    }
+    if (!pathExistsStrict(privPath)) {
       throw new Error(`Refusing --upload: keyset.private.json not found in ${resolvedDir}`);
+    }
+    if (fs.lstatSync(privPath).isSymbolicLink()) {
+      throw new Error(
+        `Refusing --upload: keyset.private.json must not be a symlink: ${privPath}`,
+      );
     }
     const loaded = JSON.parse(fs.readFileSync(privPath, 'utf8'));
     assertProductionUploadKeyset(loaded, { keysDir: resolvedDir });
@@ -1098,9 +1207,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       bucket: typeof opts.bucket === 'string' ? opts.bucket : DEFAULT_R2_BUNDLES_BUCKET,
       stageBundles: !opts['metadata-only'],
       allowMissingBundles: Boolean(opts['allow-missing-bundles']),
-      strictParity: Boolean(opts['strict-parity']),
+      strictParity: Boolean(opts['strict-parity'] || opts.upload),
       nowIso: typeof opts['now-iso'] === 'string' ? opts['now-iso'] : undefined,
       targetsVersion: opts.version ? Number(opts.version) : null,
+      revoked: Array.isArray(opts.revoked) ? opts.revoked : [],
     });
 
     const pub = publishR2Bundles(res.uploadPlan, { upload: Boolean(opts.upload) });

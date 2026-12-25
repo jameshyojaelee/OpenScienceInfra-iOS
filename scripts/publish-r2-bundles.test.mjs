@@ -531,3 +531,80 @@ test('safe --keygen and CLI --upload keyset guards refuse missing/deterministic/
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('P0-6: rejects symlink escape in outDir/bundles, 0644/symlinked private keys, unverified parity --upload, and tampered github-pages/manifest sha256', () => {
+  const { tmpRoot, repoRoot } = createIsolatedRepoFixture({ studios: [SYNTHETIC_STUDIOS[0]] });
+  try {
+    // 1. Symlinked `<outDir>/bundles` pointing at a sibling victim directory MUST be refused before rmSync!
+    const victimDir = path.join(tmpRoot, 'victim-outside');
+    fs.mkdirSync(victimDir, { recursive: true });
+    const precious = path.join(victimDir, 'precious.txt');
+    fs.writeFileSync(precious, 'KEEP-SAFE');
+
+    const outSym = path.join(tmpRoot, 'out-symlink');
+    fs.mkdirSync(outSym, { recursive: true });
+    fs.symlinkSync(victimDir, path.join(outSym, 'bundles'));
+
+    assert.throws(
+      () => buildR2BundlesPackage({ repoRoot, outDir: outSym, seed: 'sym-test' }),
+      /symbolic link/i,
+    );
+    assert.equal(fs.existsSync(precious), true, 'victim file outside outDir must survive');
+    assert.equal(fs.readFileSync(precious, 'utf8'), 'KEEP-SAFE');
+
+    // 2. verifyR2Parity rejects tampered `web-github-pages.sha256` and tampered `manifestSha256`
+    const regPath = path.join(repoRoot, 'apps', 'hub', 'public', 'registry.json');
+    const origReg = fs.readFileSync(regPath, 'utf8');
+    const tamperedGh = JSON.parse(origReg);
+    tamperedGh.apps[0].platforms['web-github-pages'].sha256 = '0'.repeat(64);
+    fs.writeFileSync(regPath, JSON.stringify(tamperedGh));
+    assert.throws(() => verifyR2Parity({ repoRoot }), /web-github-pages sha256/);
+
+    const tamperedManifest = JSON.parse(origReg);
+    tamperedManifest.apps[0].manifestSha256 = '0'.repeat(64);
+    fs.writeFileSync(regPath, JSON.stringify(tamperedManifest));
+    assert.throws(() => verifyR2Parity({ repoRoot }), /manifestSha256/);
+    fs.writeFileSync(regPath, origReg);
+
+    // 3. assertProductionUploadKeyset rejects 0644 private key and symlinked keysDir / keyset.private.json
+    const prodKeysDir = path.join(tmpRoot, 'prod-keys');
+    const prodKs = generateBundleKeyset({ outDir: prodKeysDir });
+    const privPath = path.join(prodKeysDir, 'keyset.private.json');
+    if (process.platform !== 'win32') {
+      fs.chmodSync(privPath, 0o644);
+      assert.throws(
+        () => assertProductionUploadKeyset(prodKs, { keysDir: prodKeysDir }),
+        /insecure permissions/i,
+      );
+      fs.chmodSync(privPath, 0o600);
+    }
+    const symKeysDir = path.join(tmpRoot, 'sym-keys');
+    fs.symlinkSync(prodKeysDir, symKeysDir);
+    assert.throws(
+      () => assertProductionUploadKeyset(prodKs, { keysDir: symKeysDir }),
+      /not a symlink/i,
+    );
+
+    // 4. publishR2Bundles(--upload) refuses `parityVerified: false` even with a real production keyset
+    const unverifiedPlan = buildR2BundlesPackage({
+      repoRoot,
+      outDir: path.join(tmpRoot, 'out-meta-prod'),
+      keyset: prodKs,
+      stageBundles: false,
+    }).uploadPlan;
+    assert.equal(unverifiedPlan.parityVerified, false);
+    assert.throws(
+      () =>
+        publishR2Bundles(unverifiedPlan, {
+          upload: true,
+          env: { CLOUDFLARE_API_TOKEN: 'tok', CLOUDFLARE_ACCOUNT_ID: 'acc' },
+          execFileFn: () => {
+            throw new Error('wrangler must never run when parityVerified is false');
+          },
+        }),
+      /parity is not verified/i,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

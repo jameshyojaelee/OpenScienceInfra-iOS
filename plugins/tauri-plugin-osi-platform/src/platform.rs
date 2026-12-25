@@ -5,7 +5,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, RwLock},
 };
 
 use crate::{
@@ -30,6 +30,9 @@ pub struct PlatformCore {
     vault: Vault,
     settings: Mutex<SettingsStore>,
     videos: Mutex<VideoRegistry>,
+    /// Host-tracked studio slug currently mounted in `"main"` via top-level navigation (iOS).
+    /// Prevents `window.history.replaceState(null, '', '/index.html')` from escalating to Hub.
+    latched_main_studio: RwLock<Option<String>>,
 }
 
 impl PlatformCore {
@@ -38,7 +41,22 @@ impl PlatformCore {
             vault: Vault::open(vault_root)?,
             settings: Mutex::new(SettingsStore::load(settings_path)),
             videos: Mutex::new(VideoRegistry::default()),
+            latched_main_studio: RwLock::new(None),
         })
+    }
+
+    pub fn latched_main_studio(&self) -> Option<String> {
+        self.latched_main_studio
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_latched_main_studio(&self, studio: Option<String>) {
+        *self
+            .latched_main_studio
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = studio;
     }
 
     pub fn vault(&self) -> &Vault {
@@ -85,7 +103,7 @@ impl PlatformCore {
 
     /// Moves items a native picker copied into `staging_dir` to their vault folders without
     /// overwriting anything, then removes the staging directory. Items whose path is not
-    /// inside `staging_dir` are rejected.
+    /// inside `staging_dir` or that contain symlinks/special files are rejected.
     pub fn import_staged(
         &self,
         staging_dir: &Path,
@@ -93,6 +111,28 @@ impl PlatformCore {
         studio_slug: Option<&str>,
         mark_packages: bool,
     ) -> Result<Vec<PickedFile>> {
+        fn reject_symlinks_recursive(path: &Path) -> Result<()> {
+            let meta = fs::symlink_metadata(path)?;
+            if meta.file_type().is_symlink() {
+                return Err(Error::PathTraversal(format!(
+                    "staged import {} contains a symbolic link",
+                    path.display()
+                )));
+            }
+            if meta.is_dir() {
+                for entry in fs::read_dir(path)? {
+                    let entry = entry?;
+                    reject_symlinks_recursive(&entry.path())?;
+                }
+            } else if !meta.is_file() {
+                return Err(Error::InvalidPath(format!(
+                    "staged import {} is not a regular file or directory",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+
         let result = (|| {
             let staging = staging_dir.canonicalize()?;
             let mut out = Vec::with_capacity(items.len());
@@ -102,6 +142,7 @@ impl PlatformCore {
                 if !source.exists() {
                     return Err(Error::NotFound(item.path));
                 }
+                reject_symlinks_recursive(&source)?;
                 let name = sanitize_file_name(&item.name, "import");
                 let dest_dir = self.import_dir(studio_slug, &name)?;
                 fs::create_dir_all(&dest_dir)?;
@@ -161,13 +202,22 @@ impl PlatformCore {
     /// Registers a video export: picks the output folder and the hidden partial file the
     /// encoder writes to.
     pub fn start_video(&self, request: VideoExportStartRequest) -> Result<VideoSession> {
+        self.start_video_with_owner(request, None)
+    }
+
+    /// Registers a video export bound to an optional studio owner (`None` = Hub).
+    pub fn start_video_with_owner(
+        &self,
+        request: VideoExportStartRequest,
+        owner: Option<String>,
+    ) -> Result<VideoSession> {
         let folder = studio_folder(request.studio_slug.as_deref().unwrap_or("figsmith"))?;
         let output_dir = self.vault.folder_dir(folder);
         fs::create_dir_all(&output_dir)?;
         let partial_dir = self.vault.root().join(".osi").join("exports");
         fs::create_dir_all(&partial_dir)?;
         let mut videos = self.videos();
-        let mut session = videos.start(request, PathBuf::new(), output_dir)?;
+        let mut session = videos.start_with_owner(request, PathBuf::new(), output_dir, owner)?;
         session.partial_path = partial_dir.join(format!(
             "{}.partial.{}",
             session.id,
@@ -240,12 +290,16 @@ impl PlatformCore {
     }
 
     pub fn handoff_event(payload: &HandoffPayload) -> serde_json::Value {
+        let rel_path = format!(
+            "OSI-Vault/{HANDOFF_FOLDER}/{}/payload/{}",
+            payload.handoff_id, payload.file_name
+        );
         serde_json::json!({
             "handoffId": payload.handoff_id,
             "fromStudio": payload.from_studio,
             "toStudio": payload.to_studio,
             "mimeType": payload.mime_type,
-            "filePath": payload.file_path,
+            "filePath": rel_path,
             "label": payload.label,
         })
     }
