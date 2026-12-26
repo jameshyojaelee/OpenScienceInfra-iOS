@@ -20,7 +20,13 @@
       "engineOwner": "SigCurve",
       "runtime": "web-wasm",
       "description": "Biostatistics, 43 curve models, nonlinear regression, and publication graphing.",
-      "tags": ["tier-0", "zero-rust", "biostatistics", "curve-fitting", "prism"],
+      "tags": [
+        "tier-0",
+        "zero-rust",
+        "biostatistics",
+        "curve-fitting",
+        "prism"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
@@ -51,7 +57,13 @@
       "engineOwner": "pStash",
       "runtime": "web-wasm",
       "description": "Molecular cloning, plasmid maps, Gibson/Golden Gate assembly & Sanger sequencing trace checks.",
-      "tags": ["tier-0", "cloning", "plasmids", "genbank", "sanger"],
+      "tags": [
+        "tier-0",
+        "cloning",
+        "plasmids",
+        "genbank",
+        "sanger"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
@@ -82,7 +94,13 @@
       "engineOwner": "FlowCyto",
       "runtime": "web-wasm",
       "description": "Flow, 64-detector spectral unmixing, and CyTOF cytometry gating.",
-      "tags": ["tier-0", "cytometry", "fcs", "spectral", "gating"],
+      "tags": [
+        "tier-0",
+        "cytometry",
+        "fcs",
+        "spectral",
+        "gating"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
@@ -113,7 +131,13 @@
       "engineOwner": "Pixelogy",
       "runtime": "web-wasm",
       "description": "Bio-imaging, 3D confocal, blots, gels, and calibrated spatial ROI analysis.",
-      "tags": ["tier-0", "imaging", "microscopy", "gels", "blots"],
+      "tags": [
+        "tier-0",
+        "imaging",
+        "microscopy",
+        "gels",
+        "blots"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
@@ -144,7 +168,13 @@
       "engineOwner": "BondSmith",
       "runtime": "web-wasm",
       "description": "Publication chemical CAD, RDKit WASM descriptors & 120fps Bruker 1D NMR spectroscopy.",
-      "tags": ["tier-0", "chemistry", "nmr", "chemdraw", "rdkit"],
+      "tags": [
+        "tier-0",
+        "chemistry",
+        "nmr",
+        "chemdraw",
+        "rdkit"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
@@ -175,7 +205,13 @@
       "engineOwner": "FigSmith",
       "runtime": "web-wasm",
       "description": "Scientific schematics, journal multi-panel plates & 60fps vector animations.",
-      "tags": ["tier-0", "figures", "svg", "biorender", "plates"],
+      "tags": [
+        "tier-0",
+        "figures",
+        "svg",
+        "biorender",
+        "plates"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
@@ -200,31 +236,36 @@
     },
     {
       "id": "cytocount",
-      "version": "2.8.0",
+      "version": "2.9.0",
       "tier": "A",
       "discipline": "biology",
       "engineOwner": "CytoCount",
       "runtime": "web-wasm",
       "description": "On-device brightfield and fluorescence cell counting.",
-      "tags": ["tier-0", "external-reference", "cell-counting", "viability"],
+      "tags": [
+        "tier-0",
+        "external-reference",
+        "cell-counting",
+        "viability"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
-          "url": "https://bundles.openscienceinfra.com/cytocount/2.8.0/index.html",
-          "sizeBytes": 1543958,
-          "sha256": "c2058635c1d2dac1a913f6f7369589ab813825469fd956eced1ca060b36c7704"
+          "url": "https://bundles.openscienceinfra.com/cytocount/2.9.0/index.html",
+          "sizeBytes": 1636309,
+          "sha256": "8e4acdce468284e0702ea1da33b2f97f8c094ee759fd5629d0887aaf5c324690"
         },
         "web-github-pages": {
           "url": "https://jameshyojaelee.github.io/CytoCount/",
-          "sizeBytes": 1543958,
-          "sha256": "c2058635c1d2dac1a913f6f7369589ab813825469fd956eced1ca060b36c7704"
+          "sizeBytes": 1636309,
+          "sha256": "8e4acdce468284e0702ea1da33b2f97f8c094ee759fd5629d0887aaf5c324690"
         }
       },
-      "manifestSha256": "c2058635c1d2dac1a913f6f7369589ab813825469fd956eced1ca060b36c7704",
+      "manifestSha256": "8e4acdce468284e0702ea1da33b2f97f8c094ee759fd5629d0887aaf5c324690",
       "toolManifestSha256": "7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e",
       "provenance": {
         "repo": "https://github.com/jameshyojaelee/CytoCount",
-        "commit": "48e2acf",
+        "commit": "b6379f6",
         "attestation": "external-reference"
       },
       "revoked": false
@@ -237,7 +278,13 @@
       "engineOwner": "BondSmith",
       "runtime": "native-sidecar",
       "description": "Native RDKit conformer, substructure, and 1D NMR engine for Desktop.",
-      "tags": ["tier-1", "native-sidecar", "chemistry", "rdkit", "desktop"],
+      "tags": [
+        "tier-1",
+        "native-sidecar",
+        "chemistry",
+        "rdkit",
+        "desktop"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "darwin-arm64": {
@@ -268,7 +315,14 @@
       "engineOwner": "lab-skills",
       "runtime": "uv-python",
       "description": "Wet-lab analysis tools for qPCR, gel quantification, TapeStation QC, and cell counts.",
-      "tags": ["tier-2", "uv-python", "auto-ui", "qpcr", "gel-quant", "tapestation"],
+      "tags": [
+        "tier-2",
+        "uv-python",
+        "auto-ui",
+        "qpcr",
+        "gel-quant",
+        "tapestation"
+      ],
       "minHostVersion": "0.1.0",
       "platforms": {
         "any-python": {
