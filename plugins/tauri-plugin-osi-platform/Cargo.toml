@@ -35,3 +35,10 @@ tauri-plugin = { version = "2", features = ["build"] }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 plist = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+opt-level = 2
