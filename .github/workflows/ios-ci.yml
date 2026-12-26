@@ -30,7 +30,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: OpenScienceInfra-iOS/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: OpenScienceInfra-iOS/plugins/tauri-plugin-osi-platform
       - name: Install host JS deps, typecheck, and run unit tests
         working-directory: OpenScienceInfra-iOS
         run: |
@@ -39,8 +44,6 @@ jobs:
           npm run test
       - name: Run tauri-plugin-osi-platform Rust & IPC tests
         working-directory: OpenScienceInfra-iOS
-        env:
-          CARGO_BUILD_JOBS: '2'
         run: cargo test --manifest-path plugins/tauri-plugin-osi-platform/Cargo.toml
 
   rdkit-xcframework:
