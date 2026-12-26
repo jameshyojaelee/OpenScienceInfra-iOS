@@ -200,7 +200,7 @@
     },
     {
       "id": "cytocount",
-      "version": "2.7.2",
+      "version": "2.8.0",
       "tier": "A",
       "discipline": "biology",
       "engineOwner": "CytoCount",
@@ -210,21 +210,21 @@
       "minHostVersion": "0.1.0",
       "platforms": {
         "web-r2": {
-          "url": "https://bundles.openscienceinfra.com/cytocount/2.7.2/index.html",
-          "sizeBytes": 1261418,
-          "sha256": "56d96e85171f8eda9694164ff2e34a1b0fef7ebf09606a4e812cd60ed11ec0ae"
+          "url": "https://bundles.openscienceinfra.com/cytocount/2.8.0/index.html",
+          "sizeBytes": 1543958,
+          "sha256": "c2058635c1d2dac1a913f6f7369589ab813825469fd956eced1ca060b36c7704"
         },
         "web-github-pages": {
           "url": "https://jameshyojaelee.github.io/CytoCount/",
-          "sizeBytes": 1261418,
-          "sha256": "56d96e85171f8eda9694164ff2e34a1b0fef7ebf09606a4e812cd60ed11ec0ae"
+          "sizeBytes": 1543958,
+          "sha256": "c2058635c1d2dac1a913f6f7369589ab813825469fd956eced1ca060b36c7704"
         }
       },
-      "manifestSha256": "56d96e85171f8eda9694164ff2e34a1b0fef7ebf09606a4e812cd60ed11ec0ae",
+      "manifestSha256": "c2058635c1d2dac1a913f6f7369589ab813825469fd956eced1ca060b36c7704",
       "toolManifestSha256": "7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e",
       "provenance": {
         "repo": "https://github.com/jameshyojaelee/CytoCount",
-        "commit": "0afc551",
+        "commit": "48e2acf",
         "attestation": "external-reference"
       },
       "revoked": false
