@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HandoffPayload, PickedFile } from '@osi/mobile-kit';
 import { Inbox, Plug, X } from 'lucide-react';
-import { AUTO_UI_PACKS, AutoUiRenderer, type AutoUiRunResult } from './components/AutoUiRenderer';
+import {
+  AUTO_UI_PACKS,
+  AutoUiRenderer,
+  OKABE_ITO_PALETTE,
+  type AutoUiCapabilitySpec,
+  type AutoUiPackSpec,
+  type AutoUiRunResult,
+} from './components/AutoUiRenderer';
 import { CommandPalette } from './components/CommandPalette';
 import { ConnectAiWizard } from './components/ConnectAiWizard';
 import { ContactSheetQc } from './components/ContactSheetQc';
 import { DisciplineTabs } from './components/DisciplineTabs';
 import { DropZoneHome } from './components/DropZoneHome';
 import { HandoffInbox, type LoadState } from './components/HandoffInbox';
-import { CommandPaletteTrigger, ImportMenu, StrictOfflineToggle, Wordmark } from './components/HubHeader';
+import { CommandPaletteTrigger, ImportMenu, ProjectSwitcher, StrictOfflineToggle, Wordmark } from './components/HubHeader';
 import { ImportSheet, type ImportItem } from './components/ImportSheet';
+import { LedgerView } from './components/LedgerView';
 import {
   HeaderInstallButton,
   InstallAppSheet,
@@ -24,8 +32,12 @@ import {
   createHubPlatform,
   invokeOpenDesktopStudioWindow,
   isOsiDesktopHost,
+  type ClientStatusInfo,
   type HubPlatform,
+  type LedgerEntriesResponse,
   type OpenFileEvent,
+  type ProjectInfo,
+  type VaultRunRecord,
 } from './lib/platform';
 import { getAppDisplayName, probeAndResolveStudioBundleUrl, type RegistryAppEntry } from './lib/registryLoader';
 import {
@@ -68,7 +80,17 @@ interface Notice {
   body?: string;
 }
 
-type HubView = 'home' | 'contact-sheet' | 'store' | 'autoui';
+type HubView = 'home' | 'contact-sheet' | 'store' | 'autoui' | 'ledger';
+
+interface PendingBrokerAct {
+  planId: string;
+  app: string;
+  tool: string;
+  effect: string;
+  args: Record<string, unknown>;
+  argsSha256: string;
+  resolve: (approved: boolean) => void;
+}
 
 const DISCIPLINE_AURA: Record<DisciplineFilter, string> = {
   all: 'radial-gradient(closest-side, rgba(96,165,250,0.20), rgba(167,139,250,0.10) 55%, transparent)',
@@ -164,6 +186,174 @@ export function runFromAutoUiResult(result: AutoUiRunResult): HubRun {
   };
 }
 
+/** Convert a disk-hydrated `Runs/<runId>/osi-run.json` or `osi-refs.json` record into a HubRun. */
+export function hubRunFromVaultRecord(rec: VaultRunRecord): HubRun {
+  const payload = rec.payload ?? {};
+  const measurements = Array.isArray(payload.measurements) ? payload.measurements : [];
+  const items: RunSampleItem[] = measurements.slice(0, 50).map((m, idx) => {
+    const obj = (m && typeof m === 'object' ? m : {}) as Record<string, unknown>;
+    const sampleId = `S${String(idx + 1).padStart(2, '0')}`;
+    const rawVal = typeof obj.value === 'number' && Number.isFinite(obj.value) ? obj.value : null;
+    const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label : typeof obj.name === 'string' ? obj.name : sampleId;
+    const unit = typeof obj.unit === 'string' ? obj.unit : '';
+    return {
+      sampleId,
+      artifactId: `${rec.runId}_${sampleId}`,
+      fileName: `${label.replace(/\s+/g, '_')}.json`,
+      path: rec.relativePath || `Runs/${rec.runId}/osi-run.json`,
+      sizeBytes: 0,
+      sha256: null,
+      clinical: rec.privacyTier === 'strict_offline',
+      calibration: null,
+      metrics: [
+        {
+          key: 'summary',
+          label,
+          value: rawVal,
+          unit,
+          text: rawVal !== null ? `${rawVal}${unit ? ` ${unit}` : ''}` : label,
+          requiresCalibration: needsScale(unit),
+        },
+      ],
+      flags: rec.status === 'ok' ? [] : [makeFlag('flagged_by_tool', `${rec.app}.${rec.tool}: ${rec.status}`)],
+      params: { tool: rec.tool },
+      manualOverride: false,
+      decision: 'pending',
+      decisionReason: null,
+      recomputePending: false,
+      thumbnailDataUrl: null,
+    };
+  });
+  const studyState =
+    rec.studyState === 'LOCKED' || rec.studyState === 'UNBLINDED' ? rec.studyState : 'EXPLORATORY';
+  return {
+    runId: rec.runId,
+    title: `${rec.app} · ${rec.tool}`,
+    studioSlug: rec.app,
+    source: 'pulled',
+    createdAtIso: rec.createdAtIso || new Date().toISOString(),
+    studyState,
+    privacyTier: rec.privacyTier,
+    clinicalStrictOffline: rec.privacyTier === 'strict_offline',
+    blinded: true,
+    blindSeed: seedFrom(rec.runId),
+    referenceChecked: false,
+    spotCheckIds: null,
+    confirmedSpotCheckIds: [],
+    qcComplete: false,
+    items,
+    design: {
+      schemaVersion: 'design.v1',
+      experimentalUnit: 'sample',
+      unitVsCondition: 'nested',
+      source: 'inferred_from_filename',
+      samples: items.map((item) => ({
+        sampleId: item.sampleId,
+        unitId: '',
+        condition: '',
+        role: 'test',
+      })),
+    },
+    ledgerEvents: [],
+    reviews: [],
+    palette: 'okabe-ito',
+  };
+}
+
+/** Map a live `OsiRunEnvelope` from `hub_broker_run` / `hub_broker_act_approve` into an AutoUiRunResult. */
+export function autoUiResultFromBrokerEnvelope(
+  pack: AutoUiPackSpec,
+  capability: AutoUiCapabilitySpec,
+  envelope: Record<string, unknown>,
+  privacyMode: 'summary_only' | 'strict_offline' | 'open_local_default',
+): AutoUiRunResult {
+  const calRaw = (envelope.calibration && typeof envelope.calibration === 'object'
+    ? envelope.calibration
+    : null) as Record<string, unknown> | null;
+  const umPerPx =
+    calRaw && typeof calRaw.umPerPx === 'number' && Number.isFinite(calRaw.umPerPx) && calRaw.umPerPx > 0
+      ? calRaw.umPerPx
+      : null;
+  const calStatus =
+    calRaw?.status === 'measured' && umPerPx !== null
+      ? 'measured'
+      : calRaw?.status === 'bound'
+        ? 'bound'
+        : 'refused';
+  const measurements = Array.isArray(envelope.measurements) ? envelope.measurements : [];
+  const paletteCycle = [
+    OKABE_ITO_PALETTE.blue,
+    OKABE_ITO_PALETTE.orange,
+    OKABE_ITO_PALETTE.bluishGreen,
+    OKABE_ITO_PALETTE.skyBlue,
+    OKABE_ITO_PALETTE.reddishPurple,
+    OKABE_ITO_PALETTE.vermillion,
+  ];
+  const rows: Array<Record<string, string | number | null>> = [];
+  const series: AutoUiRunResult['figure']['series'] = [];
+  const contactSheetItems: AutoUiRunResult['contactSheetItems'] = [];
+  measurements.slice(0, 64).forEach((entry, idx) => {
+    const obj = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const label = String(obj.label ?? obj.name ?? obj.key ?? `Item ${idx + 1}`);
+    const numericValue = typeof obj.value === 'number' && Number.isFinite(obj.value) ? obj.value : null;
+    const unit = typeof obj.unit === 'string' ? obj.unit : '';
+    const color = paletteCycle[idx % paletteCycle.length]!;
+    rows.push({
+      item: label,
+      value: numericValue,
+      unit: unit || '—',
+      status: String(obj.status ?? 'pass'),
+    });
+    if (numericValue !== null) {
+      series.push({ label, value: numericValue, color, unit: unit || undefined });
+    }
+    contactSheetItems.push({
+      id: `m_${idx + 1}`,
+      label,
+      metric: numericValue !== null ? `${numericValue}${unit ? ` ${unit}` : ''}` : String(obj.summary ?? 'Recorded'),
+      numericValue,
+      unit: unit || undefined,
+      status: obj.status === 'refused' ? 'refused' : obj.status === 'flag' ? 'flag' : 'pass',
+      color,
+    });
+  });
+
+  if (rows.length === 0) {
+    const runId = typeof envelope.runId === 'string' ? envelope.runId : 'run';
+    rows.push({
+      item: `${pack.id}.${capability.tool}`,
+      value: null,
+      unit: '—',
+      status: String(envelope.status ?? 'ok'),
+    });
+    contactSheetItems.push({
+      id: runId,
+      label: `${pack.id}.${capability.tool}`,
+      metric: `Completed (${runId})`,
+      numericValue: null,
+      status: 'pass',
+      color: OKABE_ITO_PALETTE.bluishGreen,
+    });
+  }
+
+  return {
+    packId: pack.id,
+    capabilityId: capability.id,
+    status: envelope.status === 'flagged' ? 'qc_flagged' : envelope.status === 'error' ? 'failed' : 'ok',
+    privacyMode,
+    calibration: calRaw ? { status: calStatus, um_per_px: umPerPx } : undefined,
+    summary: `${pack.name} · ${capability.tool} completed (${String(envelope.runId ?? 'live')})`,
+    table: { columns: ['item', 'value', 'unit', 'status'], rows },
+    figure: {
+      title: `${capability.title} Summary`,
+      subtitle: `Run ${String(envelope.runId ?? 'live')}`,
+      palette: 'okabe-ito',
+      series,
+    },
+    contactSheetItems,
+  };
+}
+
 export interface AppProps {
   studios?: readonly StudioEntry[];
   platform?: HubPlatform;
@@ -197,6 +387,14 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
   const [pendingAiFix, setPendingAiFix] = useState<SampleOverride | null>(null);
   const [autoUiPackId, setAutoUiPackId] = useState<string | undefined>(undefined);
   const [autoUiCapabilityId, setAutoUiCapabilityId] = useState<string | undefined>(undefined);
+
+  // Layer 1 Desktop persistence: Study Vault projects, hash-chained ledger, AI client statuses, and 2-step act approval
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [activeProject, setActiveProject] = useState<string | null>(null);
+  const [ledgerData, setLedgerData] = useState<LedgerEntriesResponse | null>(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [clientStatuses, setClientStatuses] = useState<ClientStatusInfo[]>([]);
+  const [pendingAct, setPendingAct] = useState<PendingBrokerAct | null>(null);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.runId === activeRunId) ?? null,
@@ -440,7 +638,56 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
     }
   }, [platform]);
 
-  // Initial load: strict-offline flag, inbox, vault.
+  const loadProjects = useCallback(async () => {
+    if (!platform.listProjects) return;
+    try {
+      const res = await platform.listProjects();
+      setProjects(Array.isArray(res.projects) ? res.projects : []);
+    } catch {
+      /* ignore when vault root has not been initialized yet */
+    }
+  }, [platform]);
+
+  const loadRunsFromDisk = useCallback(async (projectId: string | null) => {
+    if (!platform.listRuns) return;
+    try {
+      const records = await platform.listRuns(projectId, 100);
+      if (Array.isArray(records) && records.length > 0) {
+        const hydrated = records.map(hubRunFromVaultRecord);
+        setRuns((prev) => {
+          const ids = new Set(hydrated.map((r) => r.runId));
+          return [...hydrated, ...prev.filter((r) => !ids.has(r.runId))];
+        });
+      }
+    } catch {
+      /* keep current in-memory runs on error */
+    }
+  }, [platform]);
+
+  const loadLedger = useCallback(async (projectId: string | null) => {
+    if (!platform.readLedgerEntries) return;
+    setLedgerLoading(true);
+    try {
+      const res = await platform.readLedgerEntries(projectId, 200);
+      setLedgerData(res);
+    } catch {
+      setLedgerData(null);
+    } finally {
+      setLedgerLoading(false);
+    }
+  }, [platform]);
+
+  const loadClientStatuses = useCallback(async () => {
+    if (!platform.inspectClients) return;
+    try {
+      const list = await platform.inspectClients();
+      setClientStatuses(Array.isArray(list) ? list : []);
+    } catch {
+      setClientStatuses([]);
+    }
+  }, [platform]);
+
+  // Initial load: strict-offline flag, inbox, vault, and desktop Study projects/runs/ledger/clients.
   useEffect(() => {
     let cancelled = false;
     platform
@@ -454,10 +701,103 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
       });
     void loadHandoffs();
     void loadVault();
+    void loadProjects();
+    void loadClientStatuses();
     return () => {
       cancelled = true;
     };
-  }, [platform, loadHandoffs, loadVault]);
+  }, [platform, loadHandoffs, loadVault, loadProjects, loadClientStatuses]);
+
+  // Hydrate disk runs and ledger whenever the selected Study Vault project changes.
+  useEffect(() => {
+    void loadRunsFromDisk(activeProject);
+    void loadLedger(activeProject);
+  }, [activeProject, loadRunsFromDisk, loadLedger]);
+
+  // Refresh AI client statuses whenever the Connect AI modal opens.
+  useEffect(() => {
+    if (connectAiOpen) {
+      void loadClientStatuses();
+    }
+  }, [connectAiOpen, loadClientStatuses]);
+
+  const handleCreateProject = useCallback(
+    async (name: string) => {
+      if (!platform.initProject) return;
+      const created = await platform.initProject(name, strictOffline);
+      await loadProjects();
+      setActiveProject(created.id);
+      showNotice({
+        tone: 'info',
+        title: `Study Vault “${created.id}” initialized`,
+        body: `Privacy policy: ${created.privacyTier}`,
+      });
+    },
+    [loadProjects, platform, showNotice, strictOffline],
+  );
+
+  const handleDesktopAutoUiExecute = useMemo(() => {
+    if (!platform.brokerRun) return undefined;
+    const brokerRun = platform.brokerRun;
+    return async (
+      pack: AutoUiPackSpec,
+      capability: AutoUiCapabilitySpec,
+      args: Record<string, unknown>,
+    ): Promise<AutoUiRunResult> => {
+      const privacyMode = strictOffline ? 'strict_offline' : 'summary_only';
+      let envelope: Record<string, unknown>;
+      if (capability.effect === 'write' || capability.effect === 'egress') {
+        if (!platform.brokerActPlan || !platform.brokerActApprove) {
+          throw new Error('Two-step approval bridge is unavailable on this host.');
+        }
+        const planned = await platform.brokerActPlan({
+          project: activeProject,
+          app: pack.id,
+          tool: capability.tool,
+          args,
+        });
+        const plan = (planned.plan ?? {}) as Record<string, unknown>;
+        const planId = String(plan.planId ?? '');
+        const argsSha256 = String(planned.argsSha256 ?? plan.argsSha256 ?? '');
+        if (!planId || !argsSha256) {
+          throw new Error('Broker did not return a valid approval plan.');
+        }
+        const approved = await new Promise<boolean>((resolve) => {
+          setPendingAct({
+            planId,
+            app: pack.id,
+            tool: capability.tool,
+            effect: capability.effect,
+            args,
+            argsSha256,
+            resolve,
+          });
+        });
+        if (!approved) {
+          throw new Error('Action cancelled before execution.');
+        }
+        const executed = await platform.brokerActApprove({
+          project: activeProject,
+          planId,
+          app: pack.id,
+          tool: capability.tool,
+          args,
+          argsSha256,
+        });
+        envelope = (executed.envelope ?? executed) as Record<string, unknown>;
+      } else {
+        envelope = await brokerRun({
+          project: activeProject,
+          app: pack.id,
+          tool: capability.tool,
+          args,
+        });
+      }
+      void loadRunsFromDisk(activeProject);
+      void loadLedger(activeProject);
+      return autoUiResultFromBrokerEnvelope(pack, capability, envelope, privacyMode);
+    };
+  }, [activeProject, loadLedger, loadRunsFromDisk, platform, strictOffline]);
 
   // Host events: new handoffs refresh the inbox; files opened from Files.app / AirDrop route to a studio.
   const launchRef = useRef(launch);
@@ -646,7 +986,30 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
               >
                 Tools
               </button>
+              <button
+                type="button"
+                data-testid="nav-ledger"
+                aria-current={view === 'ledger' ? 'page' : undefined}
+                onClick={() => {
+                  setView('ledger');
+                  void loadLedger(activeProject);
+                }}
+                className={`inline-flex min-h-8 items-center rounded-full px-3.5 text-[12.5px] font-medium transition ${
+                  view === 'ledger' ? 'bg-white text-obsidian font-semibold' : 'text-muted hover:text-white'
+                }`}
+              >
+                Ledger
+              </button>
             </nav>
+            {platform.listProjects && (
+              <ProjectSwitcher
+                activeProject={activeProject}
+                projects={projects}
+                strictOffline={strictOffline}
+                onSelect={(next) => setActiveProject(next)}
+                onCreate={platform.initProject ? handleCreateProject : undefined}
+              />
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <CommandPaletteTrigger
@@ -710,7 +1073,18 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
             key={`${autoUiPackId ?? 'default'}:${autoUiCapabilityId ?? 'default'}`}
             packId={autoUiPackId}
             initialCapabilityId={autoUiCapabilityId}
+            onExecute={handleDesktopAutoUiExecute}
             onOpenInContactSheet={handleOpenAutoUiResultInContactSheet}
+            onClose={() => setView('home')}
+          />
+        ) : view === 'ledger' ? (
+          <LedgerView
+            project={activeProject}
+            privacyTier={strictOffline ? 'strict_offline' : 'summary_only'}
+            ledger={ledgerData}
+            loading={ledgerLoading}
+            runs={runs}
+            onRefresh={() => void loadLedger(activeProject)}
             onClose={() => setView('home')}
           />
         ) : (
@@ -875,6 +1249,16 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
             <ConnectAiWizard
               run={activeRun ?? runs[0] ?? null}
               privacyTier={strictOffline ? 'strict_offline' : 'summary_only'}
+              clientStatuses={clientStatuses}
+              onConnect={
+                platform.connectClient
+                  ? async (target) => {
+                      const rep = await platform.connectClient!(target);
+                      void loadClientStatuses();
+                      return rep;
+                    }
+                  : undefined
+              }
               onReviewSuggestion={(suggestion) => {
                 if (suggestion.kind === 'change_settings') {
                   const target = activeRun ?? runs[0];
@@ -903,6 +1287,24 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
         <RecipeShareDrawer
           run={recipeRun}
           onClose={() => setRecipeRunId(null)}
+          onCompileRecipe={
+            platform.compileRecipe
+              ? (recipeYaml, target) =>
+                  platform.compileRecipe!({
+                    project: activeProject,
+                    recipeYaml,
+                    target,
+                  })
+              : undefined
+          }
+          onSavePackage={
+            platform.vaultWriteBytes
+              ? async (pkg, zip) => {
+                  const bin = Array.from(zip, (b) => String.fromCharCode(b)).join('');
+                  await platform.vaultWriteBytes!('handoff', `Packages/${pkg.fileName}`, btoa(bin));
+                }
+              : undefined
+          }
           onOpenPulledRun={(pulled) => {
             upsertRun(pulled);
             setRecipeRunId(null);
@@ -911,6 +1313,63 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
             setView('contact-sheet');
           }}
         />
+      )}
+
+      {pendingAct && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Approve OSI Action"
+          data-testid="broker-act-approval-modal"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="glass w-full max-w-lg rounded-2xl bg-[#0b0d12]/95 p-6">
+            <h2 className="text-[17px] font-semibold text-white">Approve Single-Use OSI Action</h2>
+            <p className="mt-1 text-[13px] text-muted">
+              This tool has a <span className="font-mono text-amber-200">{pendingAct.effect}</span> effect and requires explicit single-use confirmation bound to its arguments digest.
+            </p>
+            <dl className="mt-4 space-y-2 rounded-xl border border-white/[0.08] bg-black/40 p-3.5 font-mono text-[12px]">
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">Tool</dt>
+                <dd className="text-white">{pendingAct.app}.{pendingAct.tool}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">Plan ID</dt>
+                <dd className="truncate text-subtle">{pendingAct.planId}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
+                <dt className="text-muted">Args SHA-256</dt>
+                <dd className="truncate text-subtle">{pendingAct.argsSha256.slice(0, 16)}…</dd>
+              </div>
+            </dl>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                data-testid="broker-act-deny"
+                onClick={() => {
+                  const r = pendingAct.resolve;
+                  setPendingAct(null);
+                  r(false);
+                }}
+                className="inline-flex min-h-10 items-center rounded-xl border border-white/[0.12] px-4 text-[13px] font-medium text-subtle hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="broker-act-approve"
+                onClick={() => {
+                  const r = pendingAct.resolve;
+                  setPendingAct(null);
+                  r(true);
+                }}
+                className="inline-flex min-h-10 items-center rounded-xl bg-white px-4 text-[13px] font-semibold text-obsidian"
+              >
+                Approve Once
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {importItems && (

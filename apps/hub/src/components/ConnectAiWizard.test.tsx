@@ -49,14 +49,44 @@ describe('ConnectAiWizard', () => {
   });
 
   it('previews the entry each client gets', async () => {
-    render(<ConnectAiWizard />);
+    render(
+      <ConnectAiWizard
+        clientStatuses={[
+          {
+            target: 't3-code',
+            configPath: '/h/.t3/userdata/settings.json',
+            exists: true,
+            isSymlink: false,
+            symlinkInAncestors: false,
+            configured: true,
+            permissionsOctal: '0600',
+            permissionsSecure: true,
+            issues: [],
+          },
+        ]}
+      />,
+    );
     await click('ai-agent');
-    expect(screen.getAllByTestId(/^client-/).map((b) => b.textContent)).toEqual(['ChatGPT Desktop', 'Codex', 'Claude Code', 'Cursor', 'Antigravity']);
+    expect(screen.getAllByTestId(/^client-/).map((b) => b.textContent)).toEqual([
+      'T3 Code',
+      'ChatGPT Desktop',
+      'Codex',
+      'Claude Code',
+      'Cursor',
+      'VS Code',
+      'Gemini CLI',
+      'Antigravity',
+    ]);
+    expect(screen.getByTestId('client-t3-code').dataset.configured).toBe('true');
     const entry = JSON.parse(screen.getByTestId('config-preview').textContent!).mcpServers.openscienceinfra;
     expect(entry.args).toEqual(['mcp', '--stdio', '--vault', '~/OSI-Vault', '--privacy', 'summary_only']);
+    await click('client-vscode');
+    const vscodeEntry = JSON.parse(screen.getByTestId('config-preview').textContent!).servers.openscienceinfra;
+    expect(vscodeEntry.type).toBe('stdio');
     await click('client-codex');
     expect(screen.getByTestId('config-preview').textContent).toContain('[mcp_servers.openscienceinfra]');
     expect(configPreview('cursor', 'strict_offline')).toContain('"OSI_PRIVACY_TIER": "strict_offline"');
+    expect(configPreview('t3-code', 'summary_only')).toContain('"mcpServers"');
   });
 
   it('claims no proof before a handshake ran', async () => {

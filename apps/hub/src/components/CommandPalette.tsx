@@ -30,7 +30,7 @@ import { DISCIPLINE_LABEL, findStudio, hexToRgba, type StudioEntry } from '../li
 import { formatBytes, type VaultFileView, type VaultGroup } from '../lib/vault';
 import { AUTO_UI_PACKS, type AutoUiPackSpec } from './AutoUiRenderer';
 
-export type CommandSwitchableView = 'home' | 'store' | 'autoui';
+export type CommandSwitchableView = 'home' | 'store' | 'autoui' | 'ledger';
 
 export type CommandCategory = 'studios' | 'tools' | 'runs' | 'handoffs' | 'vault' | 'views';
 
@@ -379,7 +379,7 @@ export interface CommandPaletteProps {
   runs: readonly HubRun[];
   vaultGroups: readonly VaultGroup[];
   handoffs: readonly HandoffPayload[];
-  currentView: 'home' | 'contact-sheet' | 'store' | 'autoui';
+  currentView: 'home' | 'contact-sheet' | 'store' | 'autoui' | 'ledger';
   strictOffline: boolean;
   onLaunchStudio: (slug: string) => void;
   onOpenAutoUiTool: (packId: string, capabilityId: string) => void;
@@ -768,6 +768,20 @@ export function CommandPalette({
         onSelect: () => {
           onOpenChange(false);
           onSwitchView('autoui');
+        },
+      },
+      {
+        id: 'view:ledger',
+        category: 'views',
+        title: 'Ledger & Provenance',
+        subtitle: 'Inspect hash-chained attempts.jsonl and verified Methods counts',
+        metaBadge: currentView === 'ledger' ? 'Active' : 'View',
+        accentHex: '#10b981',
+        keywords: ['ledger', 'provenance', 'attempts', 'audit', 'methods', 'hash', 'view'],
+        fuzzyTargets: ['ledger', 'provenance'],
+        onSelect: () => {
+          onOpenChange(false);
+          onSwitchView('ledger');
         },
       },
       {

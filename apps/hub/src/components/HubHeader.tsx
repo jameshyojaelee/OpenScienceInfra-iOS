@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, FilePlus2, FolderInput, Import, Search, ShieldCheck, Wifi } from 'lucide-react';
+import { ChevronDown, FilePlus2, FolderKanban, FolderInput, Import, Plus, Search, ShieldCheck, Wifi } from 'lucide-react';
+import type { ProjectInfo } from '../lib/platform';
 
 export function Wordmark() {
   return (
@@ -13,6 +14,171 @@ export function Wordmark() {
       <div className="min-w-0 leading-tight">
         <div className="truncate text-[14.5px] font-semibold tracking-[-0.02em] text-white">Open Science Infra</div>
       </div>
+    </div>
+  );
+}
+
+export interface ProjectSwitcherProps {
+  activeProject: string | null;
+  projects: readonly ProjectInfo[];
+  strictOffline: boolean;
+  onSelect: (projectId: string | null) => void;
+  onCreate?: (name: string) => Promise<void>;
+}
+
+export function ProjectSwitcher({
+  activeProject,
+  projects,
+  strictOffline,
+  onSelect,
+  onCreate,
+}: ProjectSwitcherProps) {
+  const [open, setOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const submitCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onCreate) return;
+    const clean = newName.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(clean)) {
+      setError('Use 1–64 letters, numbers, hyphens, or underscores.');
+      return;
+    }
+    setCreating(true);
+    setError(null);
+    try {
+      await onCreate(clean);
+      setNewName('');
+      setOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create study project.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        data-testid="project-switcher-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="press-scale inline-flex h-10 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 text-[12.5px] font-medium text-subtle hover:border-white/[0.2] hover:text-white"
+      >
+        <FolderKanban className="h-3.5 w-3.5 shrink-0 text-sky-300" aria-hidden="true" />
+        <span className="max-w-[130px] truncate">{activeProject ?? 'Vault Root'}</span>
+        <ChevronDown
+          className={`h-3 w-3 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`}
+          aria-hidden="true"
+        />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="Study Vault projects"
+          data-testid="project-switcher-menu"
+          className="animate-rise absolute left-0 z-40 mt-2 w-72 overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0d1017] p-2 shadow-[0_24px_60px_rgba(0,0,0,0.7)]"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onSelect(null);
+              setOpen(false);
+            }}
+            className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] ${
+              activeProject === null ? 'bg-white/[0.09] font-semibold text-white' : 'text-subtle hover:bg-white/[0.05] hover:text-white'
+            }`}
+          >
+            <span>Vault Root (All Studios)</span>
+          </button>
+
+          {projects.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="menuitem"
+              data-testid={`project-option-${p.id}`}
+              onClick={() => {
+                onSelect(p.id);
+                setOpen(false);
+              }}
+              className={`mt-0.5 flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-[13px] ${
+                activeProject === p.id ? 'bg-white/[0.09] font-semibold text-white' : 'text-subtle hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <span className="truncate">{p.id}</span>
+              <span className="ml-2 shrink-0 font-mono text-[10.5px] text-muted">
+                {p.runCount}r · {p.ledgerEntries}l
+              </span>
+            </button>
+          ))}
+
+          {onCreate && (
+            <form onSubmit={submitCreate} className="mt-2 border-t border-white/[0.08] pt-2">
+              <label htmlFor="new-project-name" className="sr-only">
+                New study vault name
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="new-project-name"
+                  data-testid="new-project-input"
+                  type="text"
+                  value={newName}
+                  onChange={(e) => {
+                    setNewName(e.target.value);
+                    setError(null);
+                  }}
+                  placeholder="new-study-slug"
+                  disabled={creating}
+                  className="min-w-0 flex-1 rounded-xl border border-white/[0.12] bg-black/40 px-2.5 py-1.5 font-mono text-[12px] text-ink placeholder:text-muted"
+                />
+                <button
+                  type="submit"
+                  data-testid="new-project-submit"
+                  disabled={creating || !newName.trim()}
+                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-white px-2.5 text-[12px] font-semibold text-obsidian disabled:opacity-45"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  New
+                </button>
+              </div>
+              {strictOffline && (
+                <p className="mt-1.5 text-[11px] text-emerald-200/80">
+                  Created with strict_offline policy.
+                </p>
+              )}
+              {error && (
+                <p role="alert" className="mt-1 text-[11.5px] text-rose-300">
+                  {error}
+                </p>
+              )}
+            </form>
+          )}
+        </div>
+      )}
     </div>
   );
 }

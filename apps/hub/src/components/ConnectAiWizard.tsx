@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { Check, Download, Globe, Lightbulb, Lock, Monitor, Plug, ShieldCheck, Terminal, X } from 'lucide-react';
+import type { ClientStatusInfo } from '../lib/platform';
 import { buildChatSummary, parseAiSuggestion, type AiSuggestion } from '../lib/recipeShare';
 import { REAPPLY_SCOPES, type HubRun, type PrivacyTier } from '../lib/runs';
 import { CopyButton } from './RecipeShareDrawer';
@@ -8,7 +9,16 @@ import { CopyButton } from './RecipeShareDrawer';
 export const META_MCP_TOOLS = ['osi_inspect', 'osi_find', 'osi_run', 'osi_act', 'osi_job', 'osi_vault', 'osi_open_gui', 'osi_install'] as const;
 
 /** Names accepted by `openscienceinfra connect --target`. */
-export type ConnectTarget = 'claude-desktop' | 'chatgpt' | 'codex' | 'claude-code' | 'cursor' | 'antigravity';
+export type ConnectTarget =
+  | 'claude-desktop'
+  | 't3-code'
+  | 'chatgpt'
+  | 'codex'
+  | 'claude-code'
+  | 'cursor'
+  | 'vscode'
+  | 'gemini-cli'
+  | 'antigravity';
 
 /** The parts of `openscienceinfra connect --json` shown here. */
 export interface ConnectReport {
@@ -18,10 +28,13 @@ export interface ConnectReport {
 }
 
 const AGENT_CLIENTS: ReadonlyArray<{ target: ConnectTarget; label: string; configPath: string }> = [
+  { target: 't3-code', label: 'T3 Code', configPath: '~/.t3/userdata/settings.json' },
   { target: 'chatgpt', label: 'ChatGPT Desktop', configPath: '~/Library/Application Support/ChatGPT/mcp.json' },
   { target: 'codex', label: 'Codex', configPath: '~/.codex/config.toml' },
   { target: 'claude-code', label: 'Claude Code', configPath: '~/.claude.json' },
   { target: 'cursor', label: 'Cursor', configPath: '~/.cursor/mcp.json' },
+  { target: 'vscode', label: 'VS Code', configPath: '~/Library/Application Support/Code/User/mcp.json' },
+  { target: 'gemini-cli', label: 'Gemini CLI', configPath: '~/.gemini/settings.json' },
   { target: 'antigravity', label: 'Antigravity', configPath: '~/.gemini/antigravity/mcp_config.json' },
 ];
 
@@ -38,6 +51,13 @@ export function configPreview(target: ConnectTarget, privacyTier: PrivacyTier): 
       '[mcp_servers.openscienceinfra.env]',
       ...Object.entries(env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`),
     ].join('\n');
+  }
+  if (target === 'vscode') {
+    return JSON.stringify(
+      { servers: { openscienceinfra: { type: 'stdio', command: 'openscienceinfra', args, env } } },
+      null,
+      2,
+    );
   }
   return JSON.stringify({ mcpServers: { openscienceinfra: { command: 'openscienceinfra', args, env } } }, null, 2);
 }
@@ -72,6 +92,8 @@ export interface ConnectAiWizardProps {
   /** Run used for the chat summary. Without it, the browser-chat option explains what to do. */
   run?: HubRun | null;
   privacyTier?: PrivacyTier;
+  /** Live inspection status for installed AI clients (desktop host). */
+  clientStatuses?: readonly ClientStatusInfo[];
   /** Host: runs `openscienceinfra connect --target <target>` and returns its report. */
   onConnect?: (target: ConnectTarget) => Promise<ConnectReport>;
   /** Host: opens the bundled `.mcpb` in Claude Desktop. */
@@ -87,7 +109,7 @@ type Where = 'claude-desktop' | 'agent' | 'browser';
 
 const PLACES: ReadonlyArray<{ id: Where; label: string; detail: string; icon: typeof Monitor }> = [
   { id: 'claude-desktop', label: 'Claude Desktop', detail: 'One bundle to install', icon: Monitor },
-  { id: 'agent', label: 'Desktop Coding & Agent Clients', detail: 'ChatGPT Desktop, Codex, Claude Code, Cursor, Antigravity', icon: Terminal },
+  { id: 'agent', label: 'Desktop Coding & Agent Clients', detail: 'T3 Code, Codex, Claude Code, Cursor, VS Code, Gemini CLI, Antigravity', icon: Terminal },
   { id: 'browser', label: 'Browser Chat', detail: 'Claude.ai, ChatGPT or Gemini, by copy and paste', icon: Globe },
 ];
 
@@ -228,15 +250,17 @@ function BrowserChat({
 }
 
 /** "Connect Your AI": pick the client, then install, connect, or copy and paste. */
-export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onConnect, onInstallMcpb, mcpbUrl, onReviewSuggestion, onClose }: ConnectAiWizardProps) {
+export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', clientStatuses = [], onConnect, onInstallMcpb, mcpbUrl, onReviewSuggestion, onClose }: ConnectAiWizardProps) {
   const [where, setWhere] = useState<Where | null>(null);
-  const [client, setClient] = useState<ConnectTarget>('chatgpt');
+  const [client, setClient] = useState<ConnectTarget>('t3-code');
   const [report, setReport] = useState<{ target: ConnectTarget; value: ConnectReport } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const titleId = useId();
   const target: ConnectTarget = where === 'claude-desktop' ? 'claude-desktop' : client;
   const picked = AGENT_CLIENTS.find((c) => c.target === client)!;
+  const statusFor = (t: ConnectTarget) => clientStatuses.find((s) => s.target === t) ?? null;
+  const pickedStatus = statusFor(client);
   const shown = report?.target === target ? report.value : null;
   const safeMcpbHref = sanitizeMcpbUrl(mcpbUrl);
   const effectiveStrictOffline =
@@ -356,27 +380,42 @@ export function ConnectAiWizard({ run = null, privacyTier = 'summary_only', onCo
           ) : (
             <>
               <div role="group" aria-label="Client" className="flex flex-wrap gap-2">
-                {AGENT_CLIENTS.map((c) => (
-                  <button
-                    key={c.target}
-                    type="button"
-                    data-testid={`client-${c.target}`}
-                    aria-pressed={client === c.target}
-                    disabled={busy}
-                    onClick={() => {
-                      setClient(c.target);
-                      setMessage(null);
-                    }}
-                    className={`press-scale min-h-11 rounded-xl border px-3.5 text-[13.5px] font-medium ${client === c.target ? 'border-sky-300/60 bg-sky-300/10 text-white' : 'border-white/[0.1] text-subtle hover:border-white/25'}`}
-                  >
-                    {c.label}
-                  </button>
-                ))}
+                {AGENT_CLIENTS.map((c) => {
+                  const st = statusFor(c.target);
+                  return (
+                    <button
+                      key={c.target}
+                      type="button"
+                      data-testid={`client-${c.target}`}
+                      data-configured={st ? String(st.configured) : undefined}
+                      aria-pressed={client === c.target}
+                      disabled={busy}
+                      onClick={() => {
+                        setClient(c.target);
+                        setMessage(null);
+                      }}
+                      className={`press-scale inline-flex min-h-11 items-center gap-2 rounded-xl border px-3.5 text-[13.5px] font-medium ${client === c.target ? 'border-sky-300/60 bg-sky-300/10 text-white' : 'border-white/[0.1] text-subtle hover:border-white/25'}`}
+                    >
+                      {st?.configured && (
+                        <span
+                          aria-label="Configured"
+                          className={`h-2 w-2 rounded-full ${st.permissionsSecure ? 'bg-emerald-400' : 'bg-amber-400'}`}
+                        />
+                      )}
+                      <span>{c.label}</span>
+                    </button>
+                  );
+                })}
               </div>
               <h3 className="mt-1 text-[14px] font-semibold text-white">What is added for {picked.label}</h3>
               <p className="text-[13px] text-muted">
-                File: <code className="font-mono text-[12px] text-subtle">{picked.configPath}</code>{client === 'chatgpt' && ' (on macOS)'}. Only this entry is added. Your other servers and settings stay. The old file is backed up first. The new one is written in one step, with 0600 permissions, so only you can read it.
+                File: <code className="font-mono text-[12px] text-subtle">{pickedStatus?.configPath || picked.configPath}</code>{client === 'chatgpt' && ' (on macOS)'}. Only this entry is added. Your other servers and settings stay. The old file is backed up first. The new one is written in one step, with 0600 permissions, so only you can read it.
               </p>
+              {pickedStatus && pickedStatus.issues.length > 0 && (
+                <p role="alert" data-testid="client-status-issues" className="rounded-xl border border-amber-300/35 bg-amber-300/10 p-3 text-[12.5px] text-amber-100">
+                  {pickedStatus.issues.join(' · ')}
+                </p>
+              )}
               <pre data-testid="config-preview" aria-label={`Settings added for ${picked.label}`} tabIndex={0} className="overflow-auto rounded-xl border border-white/[0.08] bg-black/40 p-3 font-mono text-[12px] text-subtle">{configPreview(client, displayTier)}</pre>
               {onConnect ? (
                 <button type="button" data-testid="run-handshake" disabled={busy} onClick={connect} className={PRIMARY}>

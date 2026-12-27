@@ -6,11 +6,128 @@ import {
   type OsiSystemInfo,
   type PickedFile,
 } from '@osi/mobile-kit';
+import type { ConnectReport } from '../components/ConnectAiWizard';
 import { MOCK_HANDOFFS, MOCK_VAULT_FILES } from './mockData';
 import { baseName, extensionCandidates, routeFileToStudio, type LaunchOptions } from './routing';
+import type { PrivacyTier } from './runs';
 import { STUDIOS } from './studios';
 
 export type PlatformMode = 'native' | 'preview';
+
+export interface ClientStatusInfo {
+  target: string;
+  configPath: string;
+  exists: boolean;
+  isSymlink: boolean;
+  symlinkInAncestors: boolean;
+  configured: boolean;
+  permissionsOctal: string | null;
+  permissionsSecure: boolean;
+  issues: string[];
+}
+
+export interface ProjectInfo {
+  id: string;
+  root: string;
+  privacyTier: PrivacyTier;
+  hasRecipe: boolean;
+  runCount: number;
+  ledgerEntries: number;
+}
+
+export interface ProjectListResponse {
+  vaultRoot: string;
+  hasFlatV1: boolean;
+  projects: ProjectInfo[];
+}
+
+export interface VaultRunRecord {
+  runId: string;
+  kind: 'osi-run' | 'osi-refs' | string;
+  app: string;
+  tool: string;
+  status: string;
+  studyState: string;
+  privacyTier: PrivacyTier;
+  createdAtIso: string;
+  relativePath: string;
+  payload: Record<string, unknown>;
+}
+
+export interface LedgerEntryRecord {
+  seq: number;
+  timestampIso: string;
+  runId: string;
+  app: string;
+  tool: string;
+  argsSha256: string;
+  inputSha256s: string[];
+  outputSha256s: string[];
+  studyState: string;
+  status: 'ok' | 'flagged' | 'refused' | 'error';
+  prevHash: string;
+  entryHash: string;
+}
+
+export interface MethodsSummaryRecord {
+  attempts: number;
+  executedAnalyses: number;
+  flagged: number;
+  refused: number;
+  errors: number;
+}
+
+export interface LedgerEntriesResponse {
+  vaultRoot: string;
+  project?: string | null;
+  verified: boolean;
+  totalEntries: number;
+  headHash?: string | null;
+  summary: MethodsSummaryRecord;
+  entries: LedgerEntryRecord[];
+}
+
+export interface HubBrokerRunRequest {
+  project?: string | null;
+  app: string;
+  tool: string;
+  args: Record<string, unknown>;
+  design?: Record<string, unknown> | null;
+  inferential?: boolean;
+  requireCalibration?: boolean;
+  dryRun?: boolean;
+  targetPath?: string | null;
+}
+
+export interface HubBrokerActRequest {
+  project?: string | null;
+  app: string;
+  tool: string;
+  args: Record<string, unknown>;
+  targetPath?: string | null;
+}
+
+export interface HubBrokerApproveRequest {
+  project?: string | null;
+  planId: string;
+  app: string;
+  tool: string;
+  args: Record<string, unknown>;
+  argsSha256: string;
+  targetPath?: string | null;
+}
+
+export interface HubCompileRecipeRequest {
+  project?: string | null;
+  recipeYaml: string;
+  target: 'cli' | 'python' | 'slurm';
+}
+
+export interface CompiledRecipeResponse {
+  files: Record<string, string>;
+  omitted: string[];
+  warnings: string[];
+}
 
 /** Payload of the host's `osi:open-file` event (`OpenFileEventPayload` in src-tauri/src/lib.rs). */
 export interface OpenFileEvent {
@@ -45,6 +162,24 @@ export interface HubPlatform {
   onHandoffReceived(handler: () => void): () => void;
   onOpenFile(handler: (event: OpenFileEvent) => void): () => void;
   onHubNavigation?(handler: (event: HubNavigationEvent) => void): () => void;
+  /** Desktop Hub (`plugin:osi-store|*` & `plugin:osi|*`) live bridges. */
+  inspectClients?(): Promise<ClientStatusInfo[]>;
+  connectClient?(target: string, dryRun?: boolean): Promise<ConnectReport>;
+  listProjects?(): Promise<ProjectListResponse>;
+  initProject?(name: string, strictOffline?: boolean): Promise<ProjectInfo>;
+  listRuns?(project?: string | null, limit?: number): Promise<VaultRunRecord[]>;
+  readLedgerEntries?(project?: string | null, limit?: number): Promise<LedgerEntriesResponse>;
+  brokerRun?(request: HubBrokerRunRequest): Promise<Record<string, unknown>>;
+  brokerActPlan?(request: HubBrokerActRequest): Promise<Record<string, unknown>>;
+  brokerActApprove?(request: HubBrokerApproveRequest): Promise<Record<string, unknown>>;
+  compileRecipe?(request: HubCompileRecipeRequest): Promise<CompiledRecipeResponse>;
+}
+
+function getNativeInvoke(): ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window.__TAURI_INTERNALS__?.invoke ?? window.__TAURI__?.core?.invoke) as
+    | ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>)
+    | undefined;
 }
 
 /** True only when a Tauri IPC `invoke` is reachable (the kit's own check is not exported). */
@@ -179,6 +314,95 @@ export function createNativePlatform(): HubPlatform {
     onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
     onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),
     onHubNavigation: (handler) => subscribe<HubNavigationEvent>('osi:hub-navigation', handler),
+    inspectClients: isOsiDesktopHost()
+      ? async () => {
+          const invoke = getNativeInvoke();
+          if (!invoke) return [];
+          return (await invoke('plugin:osi-store|connect_inspect_clients')) as ClientStatusInfo[];
+        }
+      : undefined,
+    connectClient: isOsiDesktopHost()
+      ? async (target, dryRun = false) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('Desktop connect requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|connect_run', {
+            request: { targets: [target], dryRun },
+          })) as ConnectReport;
+        }
+      : undefined,
+    listProjects: isOsiDesktopHost()
+      ? async () => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('list_projects requires native Tauri IPC');
+          return (await invoke('plugin:osi|list_projects')) as ProjectListResponse;
+        }
+      : undefined,
+    initProject: isOsiDesktopHost()
+      ? async (name, strictOffline) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('init_project requires native Tauri IPC');
+          return (await invoke('plugin:osi|init_project', {
+            name,
+            ...(strictOffline !== undefined ? { strictOffline } : {}),
+          })) as ProjectInfo;
+        }
+      : undefined,
+    listRuns: isOsiDesktopHost()
+      ? async (project, limit = 100) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) return [];
+          return (await invoke('plugin:osi|list_runs', {
+            ...(project ? { project } : {}),
+            limit,
+          })) as VaultRunRecord[];
+        }
+      : undefined,
+    readLedgerEntries: isOsiDesktopHost()
+      ? async (project, limit = 200) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('read_ledger_entries requires native Tauri IPC');
+          return (await invoke('plugin:osi|read_ledger_entries', {
+            ...(project ? { project } : {}),
+            limit,
+          })) as LedgerEntriesResponse;
+        }
+      : undefined,
+    brokerRun: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_broker_run requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_broker_run', {
+            request,
+          })) as Record<string, unknown>;
+        }
+      : undefined,
+    brokerActPlan: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_broker_act_plan requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_broker_act_plan', {
+            request,
+          })) as Record<string, unknown>;
+        }
+      : undefined,
+    brokerActApprove: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_broker_act_approve requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_broker_act_approve', {
+            request,
+          })) as Record<string, unknown>;
+        }
+      : undefined,
+    compileRecipe: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_compile_recipe requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_compile_recipe', {
+            request,
+          })) as CompiledRecipeResponse;
+        }
+      : undefined,
   };
 }
 
@@ -284,6 +508,95 @@ export function createPreviewPlatform(): HubPlatform {
     onHandoffReceived: (handler) => subscribe('osi:handoff-received', () => handler()),
     onOpenFile: (handler) => subscribe<OpenFileEvent>('osi:open-file', handler),
     onHubNavigation: (handler) => subscribe<HubNavigationEvent>('osi:hub-navigation', handler),
+    inspectClients: isOsiDesktopHost()
+      ? async () => {
+          const invoke = getNativeInvoke();
+          if (!invoke) return [];
+          return (await invoke('plugin:osi-store|connect_inspect_clients')) as ClientStatusInfo[];
+        }
+      : undefined,
+    connectClient: isOsiDesktopHost()
+      ? async (target, dryRun = false) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('Desktop connect requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|connect_run', {
+            request: { targets: [target], dryRun },
+          })) as ConnectReport;
+        }
+      : undefined,
+    listProjects: isOsiDesktopHost()
+      ? async () => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('list_projects requires native Tauri IPC');
+          return (await invoke('plugin:osi|list_projects')) as ProjectListResponse;
+        }
+      : undefined,
+    initProject: isOsiDesktopHost()
+      ? async (name, strictOffline) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('init_project requires native Tauri IPC');
+          return (await invoke('plugin:osi|init_project', {
+            name,
+            ...(strictOffline !== undefined ? { strictOffline } : {}),
+          })) as ProjectInfo;
+        }
+      : undefined,
+    listRuns: isOsiDesktopHost()
+      ? async (project, limit = 100) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) return [];
+          return (await invoke('plugin:osi|list_runs', {
+            ...(project ? { project } : {}),
+            limit,
+          })) as VaultRunRecord[];
+        }
+      : undefined,
+    readLedgerEntries: isOsiDesktopHost()
+      ? async (project, limit = 200) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('read_ledger_entries requires native Tauri IPC');
+          return (await invoke('plugin:osi|read_ledger_entries', {
+            ...(project ? { project } : {}),
+            limit,
+          })) as LedgerEntriesResponse;
+        }
+      : undefined,
+    brokerRun: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_broker_run requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_broker_run', {
+            request,
+          })) as Record<string, unknown>;
+        }
+      : undefined,
+    brokerActPlan: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_broker_act_plan requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_broker_act_plan', {
+            request,
+          })) as Record<string, unknown>;
+        }
+      : undefined,
+    brokerActApprove: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_broker_act_approve requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_broker_act_approve', {
+            request,
+          })) as Record<string, unknown>;
+        }
+      : undefined,
+    compileRecipe: isOsiDesktopHost()
+      ? async (request) => {
+          const invoke = getNativeInvoke();
+          if (!invoke) throw new Error('hub_compile_recipe requires native Tauri IPC');
+          return (await invoke('plugin:osi-store|hub_compile_recipe', {
+            request,
+          })) as CompiledRecipeResponse;
+        }
+      : undefined,
   };
 }
 

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { Check, Copy, Download, FileText, ShieldAlert, Terminal, TriangleAlert, Upload, X } from 'lucide-react';
+import type { CompiledRecipeResponse } from '../lib/platform';
 import {
   buildSharePackage,
   generateCliCommand,
@@ -98,6 +99,8 @@ export interface RecipeShareDrawerProps {
   onOpenPulledRun: (run: HubRun) => void;
   /** Desktop host: writes the ZIP and copies `pkg.rawFiles` into it. Without it, the browser downloads text files only. */
   onSavePackage?: (pkg: SharePackage, zip: Uint8Array<ArrayBuffer>) => void | Promise<void>;
+  /** Desktop host: compiles `osi.yaml` natively through `osi-core::recipe::compile`. */
+  onCompileRecipe?: (recipeYaml: string, target: 'cli' | 'python' | 'slurm') => Promise<CompiledRecipeResponse>;
 }
 
 function attempt<T>(fn: () => T): { value: T; error: null } | { value: null; error: string } {
@@ -182,16 +185,84 @@ function MethodsPanel({ run }: { run: HubRun }) {
   );
 }
 
-function RecipePanel({ run }: { run: HubRun }) {
+function RecipePanel({
+  run,
+  onCompileRecipe,
+}: {
+  run: HubRun;
+  onCompileRecipe?: RecipeShareDrawerProps['onCompileRecipe'];
+}) {
   const recipe = useMemo(() => attempt(() => ({ yaml: generateOsiYaml(run), command: generateCliCommand(run) })), [run]);
   const ledgerBroken = useMemo(() => verifyLedgerChain(run.ledgerEvents).status === 'broken', [run.ledgerEvents]);
+  const [compileTarget, setCompileTarget] = useState<'cli' | 'python' | 'slurm'>('slurm');
+  const [compiling, setCompiling] = useState(false);
+  const [compiled, setCompiled] = useState<CompiledRecipeResponse | null>(null);
+  const [compileError, setCompileError] = useState<string | null>(null);
+
   if (recipe.error !== null) return <p role="alert" data-testid="recipe-error" className="text-[13px] text-amber-200">{recipe.error}</p>;
+
+  const runCompile = async () => {
+    if (!onCompileRecipe || ledgerBroken) return;
+    setCompiling(true);
+    setCompileError(null);
+    try {
+      const res = await onCompileRecipe(recipe.value.yaml, compileTarget);
+      setCompiled(res);
+    } catch (err) {
+      setCompiled(null);
+      setCompileError(err instanceof Error ? err.message : 'Native recipe compilation failed.');
+    } finally {
+      setCompiling(false);
+    }
+  };
+
   return (
     <div className="flex flex-col gap-3">
       {ledgerBroken && <LedgerStatus run={run} />}
       <h3 className="flex items-center gap-2 text-[13px] font-semibold text-white"><FileText className="h-4 w-4 text-sky-300" aria-hidden="true" />osi.yaml</h3>
       <CodeBlock text={recipe.value.yaml} testId="osi-yaml" label="osi.yaml recipe" />
-      <div><CopyButton text={recipe.value.yaml} label="Copy osi.yaml" testId="copy-yaml" disabled={ledgerBroken} /></div>
+      <div className="flex flex-wrap items-center gap-2">
+        <CopyButton text={recipe.value.yaml} label="Copy osi.yaml" testId="copy-yaml" disabled={ledgerBroken} />
+        {onCompileRecipe && (
+          <>
+            <select
+              aria-label="Compile target"
+              data-testid="compile-recipe-target"
+              value={compileTarget}
+              onChange={(e) => setCompileTarget(e.target.value as 'cli' | 'python' | 'slurm')}
+              className="h-11 rounded-xl border border-white/[0.12] bg-black/40 px-3 font-mono text-[12px] text-ink"
+            >
+              <option value="slurm">SLURM</option>
+              <option value="cli">CLI (bash)</option>
+              <option value="python">Python</option>
+            </select>
+            <button
+              type="button"
+              data-testid="compile-recipe-native"
+              disabled={compiling || ledgerBroken}
+              onClick={() => void runCompile()}
+              className="press-scale inline-flex min-h-11 items-center gap-2 rounded-xl bg-white px-3.5 text-[13px] font-semibold text-obsidian disabled:opacity-45"
+            >
+              {compiling ? 'Compiling…' : 'Compile with osi-core'}
+            </button>
+          </>
+        )}
+      </div>
+      {compileError && <p role="alert" data-testid="compile-recipe-error" className="text-[13px] text-rose-300">{compileError}</p>}
+      {compiled && (
+        <div data-testid="compile-recipe-output" className="space-y-2 rounded-xl border border-emerald-400/30 bg-emerald-400/[0.06] p-3">
+          <p className="text-[12.5px] font-semibold text-emerald-200">
+            Compiled {Object.keys(compiled.files).length} file{Object.keys(compiled.files).length === 1 ? '' : 's'} ({compileTarget})
+          </p>
+          {compiled.warnings.map((w) => <Notice key={w}>{w}</Notice>)}
+          {Object.entries(compiled.files).map(([filePath, content]) => (
+            <div key={filePath} className="space-y-1">
+              <div className="font-mono text-[11.5px] text-subtle">{filePath}</div>
+              <CodeBlock text={content} testId={`compiled-file-${filePath}`} label={filePath} />
+            </div>
+          ))}
+        </div>
+      )}
       <h3 className="mt-2 flex items-center gap-2 text-[13px] font-semibold text-white"><Terminal className="h-4 w-4 text-sky-300" aria-hidden="true" />Run it again</h3>
       <CodeBlock text={recipe.value.command} testId="cli-command" label="Command line" />
       <div><CopyButton text={recipe.value.command} label="Copy command" testId="copy-cli" disabled={ledgerBroken} /></div>
@@ -373,7 +444,7 @@ function PullPanel({ onOpenPulledRun }: Pick<RecipeShareDrawerProps, 'onOpenPull
 }
 
 /** "How This Was Made & Share": Methods, recipe, share packages, and cluster outputs for one run. */
-export function RecipeShareDrawer({ run, initialTab = 'methods', onClose, onOpenPulledRun, onSavePackage }: RecipeShareDrawerProps) {
+export function RecipeShareDrawer({ run, initialTab = 'methods', onClose, onOpenPulledRun, onSavePackage, onCompileRecipe }: RecipeShareDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>(initialTab);
   const dialogRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -429,7 +500,7 @@ export function RecipeShareDrawer({ run, initialTab = 'methods', onClose, onOpen
         </div>
         <div role="tabpanel" id={`${titleId}-panel`} aria-labelledby={`${titleId}-${tab}`} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {tab === 'methods' && <MethodsPanel run={run} />}
-          {tab === 'recipe' && <RecipePanel run={run} />}
+          {tab === 'recipe' && <RecipePanel run={run} onCompileRecipe={onCompileRecipe} />}
           {tab === 'share' && <SharePanel run={run} onSavePackage={onSavePackage} />}
           {tab === 'pull' && <PullPanel onOpenPulledRun={onOpenPulledRun} />}
         </div>
