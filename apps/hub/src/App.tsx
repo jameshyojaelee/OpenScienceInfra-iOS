@@ -19,6 +19,7 @@ import { CommandPaletteTrigger, ImportMenu, ProjectSwitcher, StrictOfflineToggle
 import { ImportSheet, type ImportItem } from './components/ImportSheet';
 import { LabPartnerDrawer } from './components/LabPartnerDrawer';
 import { LedgerView } from './components/LedgerView';
+import { MissionControlView } from './components/MissionControlView';
 import {
   HeaderInstallButton,
   InstallAppSheet,
@@ -82,7 +83,7 @@ interface Notice {
   body?: string;
 }
 
-type HubView = 'home' | 'contact-sheet' | 'store' | 'autoui' | 'ledger';
+type HubView = 'home' | 'contact-sheet' | 'store' | 'autoui' | 'ledger' | 'mission-control';
 
 interface PendingBrokerAct {
   planId: string;
@@ -405,8 +406,9 @@ export default function App({
   const [clientStatuses, setClientStatuses] = useState<ClientStatusInfo[]>([]);
   const [pendingAct, setPendingAct] = useState<PendingBrokerAct | null>(null);
 
-  // Layer 2 AI Lab Partner Drawer state
+  // Layer 2 AI Lab Partner Drawer & Layer 3 Mission Control state
   const [labPartnerOpen, setLabPartnerOpen] = useState(false);
+  const [missionControlThreadId, setMissionControlThreadId] = useState<string | null>(null);
   const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
   const activeRun = useMemo(
@@ -1025,6 +1027,22 @@ export default function App({
               >
                 Ledger
               </button>
+              <button
+                type="button"
+                data-testid="nav-mission-control"
+                aria-current={view === 'mission-control' ? 'page' : undefined}
+                onClick={() => setView('mission-control')}
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium transition ${
+                  view === 'mission-control' ? 'bg-white text-obsidian font-semibold' : 'text-muted hover:text-white'
+                }`}
+              >
+                Mission Control
+                {pendingApprovalsCount > 0 && (
+                  <span className="rounded-full bg-amber-300 px-1.5 font-mono text-[10px] font-bold text-obsidian">
+                    {pendingApprovalsCount}
+                  </span>
+                )}
+              </button>
             </nav>
             {platform.listProjects && (
               <ProjectSwitcher
@@ -1134,6 +1152,29 @@ export default function App({
             loading={ledgerLoading}
             runs={runs}
             onRefresh={() => void loadLedger(activeProject)}
+            onClose={() => setView('home')}
+          />
+        ) : view === 'mission-control' ? (
+          <MissionControlView
+            client={agentClient}
+            activeProject={activeProject}
+            privacyTier={strictOffline ? 'strict_offline' : 'summary_only'}
+            initialThreadId={missionControlThreadId}
+            runs={runs}
+            suggestedAttachments={vaultFiles.slice(0, 6).map((f) => f.path)}
+            onOpenStudio={(slug, opts) => {
+              launch(slug, opts);
+            }}
+            onPendingApprovalCountChange={setPendingApprovalsCount}
+            onOutputsPulled={(receipt) => {
+              void loadRunsFromDisk(activeProject);
+              void loadLedger(activeProject);
+              showNotice({
+                tone: 'info',
+                title: `Pulled ${receipt.fileCount} blinded HPC output${receipt.fileCount === 1 ? '' : 's'}`,
+                body: `Saved to ${receipt.localDir} (blinded, uncalibrated) and recorded in Ledger/attempts.jsonl.`,
+              });
+            }}
             onClose={() => setView('home')}
           />
         ) : (
@@ -1372,6 +1413,11 @@ export default function App({
         suggestedAttachments={vaultFiles.slice(0, 4).map((f) => f.path)}
         onOpenStudio={(slug, opts) => {
           launch(slug, opts);
+        }}
+        onExpandToMissionControl={(tid) => {
+          setMissionControlThreadId(tid);
+          setLabPartnerOpen(false);
+          setView('mission-control');
         }}
         onPendingApprovalCountChange={setPendingApprovalsCount}
         onClose={() => setLabPartnerOpen(false)}

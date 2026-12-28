@@ -4023,12 +4023,14 @@ dependencies = [
 name = "osi-agent"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek 2.2.0",
  "fs2",
  "hex",
  "libc",
  "osi-core",
  "osi-platform-core",
  "osi-supervisor",
+ "rand 0.8.8",
  "rusqlite",
  "serde",
  "serde_json",

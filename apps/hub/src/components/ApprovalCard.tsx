@@ -104,6 +104,30 @@ export function ApprovalCard({ approval, onResolve }: ApprovalCardProps) {
             <dd className="text-white">{payload.biologicalN}</dd>
           </div>
         )}
+        {typeof payload.sshAlias === 'string' && (
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted">Cluster</dt>
+            <dd className="text-ink">
+              {payload.sshAlias}
+              {typeof payload.partition === 'string' && payload.partition ? ` · ${payload.partition}` : ''}
+            </dd>
+          </div>
+        )}
+        {typeof payload.maxCpus === 'number' && (
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted">Resources</dt>
+            <dd className="text-white">
+              {payload.maxCpus} CPUs · {typeof payload.maxMemGb === 'number' ? `${payload.maxMemGb} GB` : '—'} ·{' '}
+              {typeof payload.maxTimeMin === 'number' ? `${payload.maxTimeMin} min` : '—'}
+            </dd>
+          </div>
+        )}
+        {typeof payload.scriptSha256 === 'string' && (
+          <div className="flex justify-between gap-2">
+            <dt className="text-muted">Script SHA-256</dt>
+            <dd className="truncate text-subtle">{payload.scriptSha256.slice(0, 16)}…</dd>
+          </div>
+        )}
       </dl>
 
       {isPending && (

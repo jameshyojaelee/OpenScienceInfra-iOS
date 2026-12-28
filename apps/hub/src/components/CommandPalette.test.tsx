@@ -243,13 +243,13 @@ describe('<CommandPalette /> keyboard navigation, focus trap, and adversarial ha
     const input = screen.getByTestId('command-palette-input');
     const closeBtn = screen.getByTestId('command-palette-close');
     const options = screen.getAllByRole('option');
-    // 2 studios + 5 quick views = 7 options
-    expect(options).toHaveLength(7);
+    // 2 studios + 6 quick views = 8 options
+    expect(options).toHaveLength(8);
     expect(options[0]!.getAttribute('aria-selected')).toBe('true');
 
-    // ArrowUp from index 0 wraps to last option (index 6)
+    // ArrowUp from index 0 wraps to last option (index 7)
     fireEvent.keyDown(input, { key: 'ArrowUp' });
-    expect(options[6]!.getAttribute('aria-selected')).toBe('true');
+    expect(options[7]!.getAttribute('aria-selected')).toBe('true');
 
     // ArrowDown from last option wraps back to index 0
     fireEvent.keyDown(input, { key: 'ArrowDown' });

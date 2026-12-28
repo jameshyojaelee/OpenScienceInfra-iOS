@@ -30,7 +30,7 @@ import { DISCIPLINE_LABEL, findStudio, hexToRgba, type StudioEntry } from '../li
 import { formatBytes, type VaultFileView, type VaultGroup } from '../lib/vault';
 import { AUTO_UI_PACKS, type AutoUiPackSpec } from './AutoUiRenderer';
 
-export type CommandSwitchableView = 'home' | 'store' | 'autoui' | 'ledger';
+export type CommandSwitchableView = 'home' | 'store' | 'autoui' | 'ledger' | 'mission-control';
 
 export type CommandCategory = 'studios' | 'tools' | 'runs' | 'handoffs' | 'vault' | 'views';
 
@@ -379,7 +379,7 @@ export interface CommandPaletteProps {
   runs: readonly HubRun[];
   vaultGroups: readonly VaultGroup[];
   handoffs: readonly HandoffPayload[];
-  currentView: 'home' | 'contact-sheet' | 'store' | 'autoui' | 'ledger';
+  currentView: 'home' | 'contact-sheet' | 'store' | 'autoui' | 'ledger' | 'mission-control';
   strictOffline: boolean;
   onLaunchStudio: (slug: string) => void;
   onOpenAutoUiTool: (packId: string, capabilityId: string) => void;
@@ -782,6 +782,20 @@ export function CommandPalette({
         onSelect: () => {
           onOpenChange(false);
           onSwitchView('ledger');
+        },
+      },
+      {
+        id: 'view:mission-control',
+        category: 'views',
+        title: 'Mission Control',
+        subtitle: 'Parallel agent threads, Dual Diff, Slurm HPC & Companion approvals',
+        metaBadge: currentView === 'mission-control' ? 'Active' : 'View',
+        accentHex: '#38bdf8',
+        keywords: ['mission control', 'parallel', 'worktree', 'slurm', 'hpc', 'diff', 'companion', 'agent', 'view'],
+        fuzzyTargets: ['mission', 'slurm', 'hpc'],
+        onSelect: () => {
+          onOpenChange(false);
+          onSwitchView('mission-control');
         },
       },
       {

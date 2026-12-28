@@ -83,6 +83,8 @@ export type AgentStreamEvent =
   | { type: 'turn_error'; thread_id: string; code: string; message: string }
   | { type: 'offline_locked'; killed_sessions: number; locked_threads: string[] };
 
+export type IsolationKind = 'vault_shared' | 'vault_run' | 'git_worktree';
+
 export interface CreateThreadInput {
   projectId?: string | null;
   title?: string;
@@ -90,8 +92,175 @@ export interface CreateThreadInput {
   provider: AgentProviderKind;
   model?: string | null;
   parentThreadId?: string | null;
-  isolationKind?: 'vault_shared' | 'vault_run' | 'git_worktree';
+  isolationKind?: IsolationKind;
   environmentId?: string;
+}
+
+export interface SpawnIsolatedThreadInput {
+  projectId?: string | null;
+  title?: string;
+  provider: AgentProviderKind;
+  model?: string | null;
+  parentThreadId?: string | null;
+  isolationKind: IsolationKind;
+  environmentId?: string;
+  rawRefs?: string[];
+  repoPath?: string | null;
+  baseRef?: string | null;
+}
+
+export interface CodeDiffFile {
+  path: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  patch: string;
+}
+
+export interface CodeDiffBundle {
+  baseRef: string;
+  totalAdditions: number;
+  totalDeletions: number;
+  truncated: boolean;
+  files: CodeDiffFile[];
+}
+
+export interface MeasurementDelta {
+  key: string;
+  label: string;
+  unit: string;
+  baseline: number | null;
+  candidate: number | null;
+  delta: number | null;
+  foldChange: number | null;
+  statusBefore: string | null;
+  statusAfter: string | null;
+}
+
+export interface CalibrationDiff {
+  beforeStatus: string;
+  afterStatus: string;
+  beforeUmPerPx: number | null;
+  afterUmPerPx: number | null;
+  calibrationLost: boolean;
+}
+
+export interface ParameterDelta {
+  name: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface ArtifactDigestDelta {
+  path: string;
+  change: 'added' | 'changed' | 'removed' | string;
+  beforeSha256: string | null;
+  afterSha256: string | null;
+}
+
+export interface ScienceDiffBundle {
+  baselineRunId: string | null;
+  candidateRunId: string | null;
+  studyStateBefore: string | null;
+  studyStateAfter: string | null;
+  calibration: CalibrationDiff | null;
+  measurements: MeasurementDelta[];
+  parameters: ParameterDelta[];
+  artifacts: ArtifactDigestDelta[];
+}
+
+export interface DualDiffBundle {
+  code: CodeDiffBundle | null;
+  science: ScienceDiffBundle | null;
+}
+
+export interface DualDiffInput {
+  threadId?: string | null;
+  projectId?: string | null;
+  baseRef?: string | null;
+  baselineRunId?: string | null;
+  candidateRunId?: string | null;
+}
+
+export interface HpcEnvironment {
+  id: string;
+  name: string;
+  sshAlias: string;
+  remoteScratchRoot: string;
+  defaultPartition: string | null;
+  defaultAccount: string | null;
+  remoteOsiBin: string;
+  remoteAcpCmd: string | null;
+}
+
+export interface RemoteJobRecord {
+  remoteJobId: string;
+  environmentId: string;
+  threadId: string | null;
+  projectId: string;
+  slurmJobId: string;
+  status: string;
+  remoteWorkDir: string;
+  resourcesSummary: Record<string, unknown>;
+  lastLogTail: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubmitSlurmRecipeInput {
+  environmentId: string;
+  threadId: string;
+  projectId?: string | null;
+  recipeYaml: string;
+}
+
+export interface BlindedPullReceipt {
+  runId: string;
+  projectId: string;
+  remoteJobId: string;
+  localDir: string;
+  contactSheetPath: string;
+  fileCount: number;
+  blinded: boolean;
+  calibrated: boolean;
+}
+
+export interface PairedDevice {
+  deviceId: string;
+  deviceName: string;
+  publicKeyHex: string;
+  pairedAt: string;
+}
+
+export interface CompanionStatus {
+  enabled: boolean;
+  blockedByStrictOffline: boolean;
+  hostFingerprint: string;
+  hostPublicKeyHex: string;
+  pairedDevices: PairedDevice[];
+  hasPendingPairing: boolean;
+}
+
+export interface PairingChallenge {
+  pairingUri: string;
+  pairingCode: string;
+  hostFingerprint: string;
+  expiresAt: string;
+}
+
+export interface CompletePairingInput {
+  pairingCode: string;
+  deviceName: string;
+  devicePublicKeyHex: string;
+}
+
+export interface SignedRemoteApproval {
+  deviceId: string;
+  approvalId: string;
+  approved: boolean;
+  payloadSha256: string;
+  nonce: string;
+  signatureHex: string;
 }
 
 export interface AgentClient {
@@ -112,6 +281,25 @@ export interface AgentClient {
     text: string,
     structuredContent: Record<string, unknown>,
   ): Promise<ThreadMessageRecord>;
+  // Layer 3 Mission Control: Dual isolation & Dual Diff
+  spawnIsolatedThread(input: SpawnIsolatedThreadInput): Promise<ThreadRecord>;
+  cleanupThreadIsolation(threadId: string): Promise<void>;
+  getDualDiff(input: DualDiffInput): Promise<DualDiffBundle>;
+  // Layer 3 Mission Control: HPC / Slurm
+  hpcListEnvironments(): Promise<HpcEnvironment[]>;
+  hpcSaveEnvironment(environment: HpcEnvironment): Promise<HpcEnvironment[]>;
+  hpcDeleteEnvironment(environmentId: string): Promise<HpcEnvironment[]>;
+  hpcSubmitSlurmRecipe(input: SubmitSlurmRecipeInput): Promise<RemoteJobRecord>;
+  hpcListJobs(projectId?: string | null): Promise<RemoteJobRecord[]>;
+  hpcRefreshJob(remoteJobId: string): Promise<RemoteJobRecord>;
+  hpcCancelJob(remoteJobId: string): Promise<RemoteJobRecord>;
+  hpcPullOutputs(remoteJobId: string): Promise<BlindedPullReceipt>;
+  // Layer 3 Mission Control: Ed25519 Mobile Companion Approvals
+  companionStatus(): Promise<CompanionStatus>;
+  companionCreatePairing(endpointHint: string): Promise<PairingChallenge>;
+  companionCompletePairing(input: CompletePairingInput): Promise<PairedDevice>;
+  companionVerifyRemoteApproval(signed: SignedRemoteApproval): Promise<PendingApprovalRecord>;
+  companionRevokeDevice(deviceId: string): Promise<CompanionStatus>;
   onEvent(handler: (event: AgentStreamEvent) => void): () => void;
 }
 
@@ -218,6 +406,67 @@ export function createDesktopAgentClient(): AgentClient {
       invoke<ThreadMessageRecord>('plugin:osi-agent|agent_submit_widget_proposal', {
         request: { threadId, widgetUri, text, structuredContent },
       }),
+    spawnIsolatedThread: (input) =>
+      invoke<ThreadRecord>('plugin:osi-agent|agent_spawn_isolated_thread', {
+        request: {
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          ...(input.title ? { title: input.title } : {}),
+          provider: input.provider,
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.parentThreadId ? { parentThreadId: input.parentThreadId } : {}),
+          isolationKind: input.isolationKind,
+          ...(input.environmentId ? { environmentId: input.environmentId } : {}),
+          rawRefs: input.rawRefs ?? [],
+          ...(input.repoPath ? { repoPath: input.repoPath } : {}),
+          ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+        },
+      }),
+    cleanupThreadIsolation: (threadId) =>
+      invoke<void>('plugin:osi-agent|agent_cleanup_thread_isolation', { threadId }),
+    getDualDiff: (input) =>
+      invoke<DualDiffBundle>('plugin:osi-agent|agent_get_dual_diff', {
+        request: {
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+          ...(input.baselineRunId ? { baselineRunId: input.baselineRunId } : {}),
+          ...(input.candidateRunId ? { candidateRunId: input.candidateRunId } : {}),
+        },
+      }),
+    hpcListEnvironments: () =>
+      invoke<HpcEnvironment[]>('plugin:osi-agent|hpc_list_environments'),
+    hpcSaveEnvironment: (environment) =>
+      invoke<HpcEnvironment[]>('plugin:osi-agent|hpc_save_environment', { environment }),
+    hpcDeleteEnvironment: (environmentId) =>
+      invoke<HpcEnvironment[]>('plugin:osi-agent|hpc_delete_environment', { environmentId }),
+    hpcSubmitSlurmRecipe: (input) =>
+      invoke<RemoteJobRecord>('plugin:osi-agent|hpc_submit_slurm_recipe', {
+        request: {
+          environmentId: input.environmentId,
+          threadId: input.threadId,
+          ...(input.projectId ? { projectId: input.projectId } : {}),
+          recipeYaml: input.recipeYaml,
+        },
+      }),
+    hpcListJobs: (projectId) =>
+      invoke<RemoteJobRecord[]>('plugin:osi-agent|hpc_list_jobs', {
+        ...(projectId ? { projectId } : {}),
+      }),
+    hpcRefreshJob: (remoteJobId) =>
+      invoke<RemoteJobRecord>('plugin:osi-agent|hpc_refresh_job', { remoteJobId }),
+    hpcCancelJob: (remoteJobId) =>
+      invoke<RemoteJobRecord>('plugin:osi-agent|hpc_cancel_job', { remoteJobId }),
+    hpcPullOutputs: (remoteJobId) =>
+      invoke<BlindedPullReceipt>('plugin:osi-agent|hpc_pull_outputs', { remoteJobId }),
+    companionStatus: () => invoke<CompanionStatus>('plugin:osi-agent|companion_status'),
+    companionCreatePairing: (endpointHint) =>
+      invoke<PairingChallenge>('plugin:osi-agent|companion_create_pairing', { endpointHint }),
+    companionCompletePairing: (input) =>
+      invoke<PairedDevice>('plugin:osi-agent|companion_complete_pairing', { request: input }),
+    companionVerifyRemoteApproval: (signed) =>
+      invoke<PendingApprovalRecord>('plugin:osi-agent|companion_verify_remote_approval', { signed }),
+    companionRevokeDevice: (deviceId) =>
+      invoke<CompanionStatus>('plugin:osi-agent|companion_revoke_device', { deviceId }),
     onEvent: (handler) => {
       let disposed = false;
       let unlisten: (() => void) | null = null;
@@ -299,6 +548,54 @@ export function createPreviewAgentClient(): AgentClient {
     submitWidgetProposal: async () => {
       throw new Error('No live thread in browser preview.');
     },
+    spawnIsolatedThread: async () => {
+      throw new Error('OpenScienceInfra Desktop is required to spawn isolated Mission Control threads.');
+    },
+    cleanupThreadIsolation: async () => {},
+    getDualDiff: async () => ({ code: null, science: null }),
+    hpcListEnvironments: async () => [],
+    hpcSaveEnvironment: async () => {
+      throw new Error('OpenScienceInfra Desktop is required to link SSH/Slurm HPC clusters.');
+    },
+    hpcDeleteEnvironment: async () => [],
+    hpcSubmitSlurmRecipe: async () => {
+      throw new Error('OpenScienceInfra Desktop is required to submit Slurm recipes.');
+    },
+    hpcListJobs: async () => [],
+    hpcRefreshJob: async () => {
+      throw new Error('Remote Slurm jobs require OpenScienceInfra Desktop.');
+    },
+    hpcCancelJob: async () => {
+      throw new Error('Remote Slurm jobs require OpenScienceInfra Desktop.');
+    },
+    hpcPullOutputs: async () => {
+      throw new Error('Blinded HPC output pull requires OpenScienceInfra Desktop.');
+    },
+    companionStatus: async () => ({
+      enabled: false,
+      blockedByStrictOffline: false,
+      hostFingerprint: 'preview-host',
+      hostPublicKeyHex: '',
+      pairedDevices: [],
+      hasPendingPairing: false,
+    }),
+    companionCreatePairing: async () => {
+      throw new Error('OpenScienceInfra Desktop is required to pair a Mobile Companion.');
+    },
+    companionCompletePairing: async () => {
+      throw new Error('OpenScienceInfra Desktop is required to pair a Mobile Companion.');
+    },
+    companionVerifyRemoteApproval: async () => {
+      throw new Error('OpenScienceInfra Desktop is required for Companion approvals.');
+    },
+    companionRevokeDevice: async () => ({
+      enabled: false,
+      blockedByStrictOffline: false,
+      hostFingerprint: 'preview-host',
+      hostPublicKeyHex: '',
+      pairedDevices: [],
+      hasPendingPairing: false,
+    }),
     onEvent: () => () => {},
   };
 }

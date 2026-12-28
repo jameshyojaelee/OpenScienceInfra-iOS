@@ -5,6 +5,7 @@ import { ApprovalCard } from './ApprovalCard';
 import { LabPartnerDrawer } from './LabPartnerDrawer';
 import { McpAppFrame } from './McpAppFrame';
 import {
+  createPreviewAgentClient,
   parseSafeOsiDeepLink,
   type AgentClient,
   type AgentStreamEvent,
@@ -23,6 +24,7 @@ function createMockAgentClient() {
   };
 
   const client: AgentClient = {
+    ...createPreviewAgentClient(),
     mode: 'desktop',
     discoverProviders: vi.fn(async () => [
       {
