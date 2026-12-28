@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HandoffPayload, PickedFile } from '@osi/mobile-kit';
-import { Inbox, Plug, X } from 'lucide-react';
+import { Inbox, Plug, Sparkles, X } from 'lucide-react';
 import {
   AUTO_UI_PACKS,
   AutoUiRenderer,
@@ -17,6 +17,7 @@ import { DropZoneHome } from './components/DropZoneHome';
 import { HandoffInbox, type LoadState } from './components/HandoffInbox';
 import { CommandPaletteTrigger, ImportMenu, ProjectSwitcher, StrictOfflineToggle, Wordmark } from './components/HubHeader';
 import { ImportSheet, type ImportItem } from './components/ImportSheet';
+import { LabPartnerDrawer } from './components/LabPartnerDrawer';
 import { LedgerView } from './components/LedgerView';
 import {
   HeaderInstallButton,
@@ -28,6 +29,7 @@ import { RecipeShareDrawer } from './components/RecipeShareDrawer';
 import { StoreCatalog } from './components/StoreCatalog';
 import { StudioCard } from './components/StudioCard';
 import { VaultBrowser } from './components/VaultBrowser';
+import { createHubAgentClient, type AgentClient } from './lib/agent';
 import {
   createHubPlatform,
   invokeOpenDesktopStudioWindow,
@@ -357,11 +359,18 @@ export function autoUiResultFromBrokerEnvelope(
 export interface AppProps {
   studios?: readonly StudioEntry[];
   platform?: HubPlatform;
+  agentClient?: AgentClient;
   navigate?: Navigate;
 }
 
-export default function App({ studios = STUDIOS, platform: platformProp, navigate = defaultNavigate }: AppProps) {
+export default function App({
+  studios = STUDIOS,
+  platform: platformProp,
+  agentClient: agentClientProp,
+  navigate = defaultNavigate,
+}: AppProps) {
   const platform = useMemo(() => platformProp ?? createHubPlatform(), [platformProp]);
+  const agentClient = useMemo(() => agentClientProp ?? createHubAgentClient(), [agentClientProp]);
   const pwaInstall = usePwaInstall();
 
   const [view, setView] = useState<HubView>('home');
@@ -395,6 +404,10 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [clientStatuses, setClientStatuses] = useState<ClientStatusInfo[]>([]);
   const [pendingAct, setPendingAct] = useState<PendingBrokerAct | null>(null);
+
+  // Layer 2 AI Lab Partner Drawer state
+  const [labPartnerOpen, setLabPartnerOpen] = useState(false);
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState(0);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.runId === activeRunId) ?? null,
@@ -714,6 +727,18 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
     void loadLedger(activeProject);
   }, [activeProject, loadRunsFromDisk, loadLedger]);
 
+  // Global `⌘J` / `Ctrl+J` shortcut to toggle the AI Lab Partner Drawer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setLabPartnerOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   // Refresh AI client statuses whenever the Connect AI modal opens.
   useEffect(() => {
     if (connectAiOpen) {
@@ -1021,6 +1046,30 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
             />
             <button
               type="button"
+              data-testid="open-lab-partner"
+              aria-keyshortcuts="Meta+J Control+J"
+              onClick={() => {
+                platform.haptic('selection');
+                setLabPartnerOpen(true);
+              }}
+              className="press-scale relative inline-flex h-10 items-center gap-1.5 rounded-full border border-sky-300/25 bg-sky-300/[0.08] px-3 text-[12.5px] font-medium text-sky-100 hover:border-sky-300/45 hover:bg-sky-300/[0.14]"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+              <span className="hidden sm:inline">Lab Partner</span>
+              <kbd className="hidden rounded border border-white/[0.14] bg-black/40 px-1 py-0.5 font-mono text-[10px] leading-none text-sky-200/80 md:inline">
+                ⌘J
+              </kbd>
+              {pendingApprovalsCount > 0 && (
+                <span
+                  data-testid="lab-partner-approval-badge"
+                  className="absolute -top-0.5 -right-0.5 min-w-[18px] rounded-full bg-amber-300 px-1 text-center font-mono text-[10px] leading-[18px] font-semibold text-obsidian"
+                >
+                  {pendingApprovalsCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               data-testid="open-connect-ai"
               onClick={() => setConnectAiOpen(true)}
               className="press-scale inline-flex h-10 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.03] px-3 text-[12.5px] font-medium text-subtle hover:border-white/[0.2] hover:text-white"
@@ -1314,6 +1363,19 @@ export default function App({ studios = STUDIOS, platform: platformProp, navigat
           }}
         />
       )}
+
+      <LabPartnerDrawer
+        open={labPartnerOpen}
+        client={agentClient}
+        activeProject={activeProject}
+        privacyTier={strictOffline ? 'strict_offline' : 'summary_only'}
+        suggestedAttachments={vaultFiles.slice(0, 4).map((f) => f.path)}
+        onOpenStudio={(slug, opts) => {
+          launch(slug, opts);
+        }}
+        onPendingApprovalCountChange={setPendingApprovalsCount}
+        onClose={() => setLabPartnerOpen(false)}
+      />
 
       {pendingAct && (
         <div

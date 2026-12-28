@@ -112,14 +112,18 @@ pub fn close_all_studio_windows<R: Runtime>(app: &AppHandle<R>) -> usize {
 /// persists a new Strict Offline Mode value:
 /// 1. Writes canonical `<vault>/.osi/privacy.yaml` on the shared `HubBackend` vault root.
 /// 2. Synchronizes & refreshes `tauri-plugin-osi`'s live policy state.
-/// 3. Locks or unlocks the `main` Hub WebView egress wrapper using the host-only control token.
-/// 4. Closes all open `studio-*` windows so no studio keeps a stale CSP.
+/// 3. Kills all active non-local ACP sessions and locks cloud threads read-only in `AgentManager`.
+/// 4. Locks or unlocks the `main` Hub WebView egress wrapper using the host-only control token.
+/// 5. Closes all open `studio-*` windows so no studio keeps a stale CSP.
 pub fn sync_strict_offline_change<R: Runtime>(app: &AppHandle<R>, enabled: bool) {
     if let Some(hub) = app.try_state::<HubBackend>() {
         let _ = tauri_plugin_osi::write_vault_privacy_policy(hub.vault_root(), enabled);
     }
     if let Some(osi) = app.try_state::<tauri_plugin_osi::OsiPlugin<R>>() {
         let _ = osi.sync_strict_offline(enabled);
+    }
+    if let Some(agent) = app.try_state::<osi_agent::AgentManager>() {
+        let _ = agent.on_strict_offline_changed(enabled);
     }
     if let Some(main_win) = app.get_webview_window(osi_supervisor::HUB_WINDOW) {
         let token = app
@@ -272,6 +276,15 @@ pub fn default_hub_config() -> Result<HubConfig> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     tauri_plugin_osi_store::default_config(repo_root, cli_command)
+}
+
+/// Build the default desktop `AgentConfig` for `tauri-plugin-osi-agent`.
+pub fn default_agent_config() -> Result<osi_agent::AgentConfig> {
+    let repo_root = resolve_desktop_repo_root();
+    let cli_command = std::env::var_os("OSI_CLI_COMMAND")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    tauri_plugin_osi_agent::default_config(repo_root, cli_command)
 }
 
 /// Generalized `window.__OSI_HOST__` v2 initialization script for the desktop Hub `main` window.
@@ -1358,7 +1371,7 @@ mod tests {
         assert_eq!(tauri_conf["app"]["withGlobalTauri"], json!(false));
         let static_csp = tauri_conf["app"]["security"]["csp"].as_str().unwrap();
         assert!(static_csp.contains("form-action 'none'"));
-        assert!(static_csp.contains("frame-src 'none'"));
+        assert!(static_csp.contains("frame-src osiwidget: http://osiwidget.localhost https://osiwidget.localhost"));
         assert!(static_csp.contains("osiapp:"));
         assert!(tauri_conf["bundle"]["fileAssociations"].as_array().is_some_and(|a| a.len() >= 6));
         assert_eq!(tauri_conf["bundle"]["macOS"]["infoPlist"], json!("macos/Info.plist"));

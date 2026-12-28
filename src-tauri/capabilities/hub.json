@@ -10,6 +10,7 @@
     "allow-osi-host-open-studio-window",
     "osi-platform:hub",
     "osi-store:default",
+    "osi-agent:default",
     "osi:default"
   ]
 }

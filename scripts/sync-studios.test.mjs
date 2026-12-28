@@ -504,7 +504,7 @@ test('Loop 11 P0-4, P1-3, P1-4 & P1-5: macOS/iOS plist scheme/file-association p
   assert.equal(tauriConf.bundle.macOS.files['Resources/PrivacyInfo.xcprivacy'], 'PrivacyInfo.xcprivacy');
   assert.ok(tauriConf.bundle.resources.includes('PrivacyInfo.xcprivacy'));
   assert.ok(tauriConf.app.security.csp.includes("form-action 'none'"));
-  assert.ok(tauriConf.app.security.csp.includes("frame-src 'none'"));
+  assert.ok(tauriConf.app.security.csp.includes("frame-src osiwidget: http://osiwidget.localhost https://osiwidget.localhost"));
   assert.ok(tauriConf.app.security.csp.includes('osiapp:'));
 
   // 4. PWA _headers includes form-action & frame-src

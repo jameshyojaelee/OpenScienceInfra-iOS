@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "bondsmith-ai"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "chem-layout",
  "chem-model",
@@ -355,8 +355,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "bondsmith-engine"
+version = "1.3.1"
+dependencies = [
+ "base64 0.22.1",
+ "bondsmith-ai",
+ "bondsmith-lookup",
+ "bondsmith-memfs",
+ "chem-clipboard",
+ "chem-layout",
+ "chem-model",
+ "chem-rdkit-bridge",
+ "chem-render",
+ "libc",
+ "nmr-dsp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "spectra-io",
+ "thiserror 2.0.21",
+ "toml 0.8.23",
+ "uuid",
+ "zip",
+]
+
+[[package]]
+name = "bondsmith-lookup"
+version = "1.3.1"
+dependencies = [
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "bondsmith-memfs"
-version = "1.1.0"
+version = "1.3.1"
 
 [[package]]
 name = "borrow-or-share"
@@ -606,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "chem-clipboard"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -618,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "chem-layout"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "chem-model",
  "chem-rdkit-bridge",
@@ -633,10 +671,11 @@ dependencies = [
 
 [[package]]
 name = "chem-model"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "bondsmith-memfs",
  "libc",
+ "roxmltree",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -648,8 +687,9 @@ dependencies = [
 
 [[package]]
 name = "chem-rdkit-bridge"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
+ "libc",
  "libloading 0.8.9",
  "serde",
  "serde_json",
@@ -658,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "chem-render"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "chem-layout",
@@ -1578,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-bio"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "kurbo",
  "serde",
@@ -1587,12 +1627,14 @@ dependencies = [
 
 [[package]]
 name = "figsmith-core"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "figsmith-bio",
+ "figsmith-geom",
  "figsmith-svg",
  "flate2",
+ "kurbo",
  "rstar",
  "ruzstd",
  "serde",
@@ -1604,7 +1646,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-export"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "figsmith-pdf",
  "fontdb",
@@ -1622,8 +1664,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "figsmith-geom"
+version = "0.3.2"
+dependencies = [
+ "kurbo",
+ "rstar",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "figsmith-pdf"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "fontdb",
  "krilla",
@@ -1636,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "figsmith-svg"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -2330,15 +2382,6 @@ checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
 
 [[package]]
 name = "hashbrown"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
-dependencies = [
- "ahash",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
@@ -2361,11 +2404,11 @@ dependencies = [
 
 [[package]]
 name = "hashlink"
-version = "0.9.1"
+version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba4ff7128dee98c7dc9794b6a411377e1404dba1c97deb8d1a55297bd25d8af"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
 dependencies = [
- "hashbrown 0.14.5",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -3158,12 +3201,13 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.30.1"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
+checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
+ "sqlite-wasm-rs",
  "vcpkg",
 ]
 
@@ -3533,7 +3577,7 @@ dependencies = [
 
 [[package]]
 name = "nmr-dsp"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "blake3",
  "num-complex",
@@ -3887,6 +3931,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek 2.2.0",
  "hex",
+ "osi-agent",
  "osi-core",
  "osi-supervisor",
  "serde",
@@ -3898,6 +3943,7 @@ dependencies = [
  "tauri-plugin-figsmith",
  "tauri-plugin-flowcyto",
  "tauri-plugin-osi",
+ "tauri-plugin-osi-agent",
  "tauri-plugin-osi-platform",
  "tauri-plugin-osi-store",
  "tauri-plugin-pixelogy",
@@ -3974,6 +4020,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "osi-agent"
+version = "0.1.0"
+dependencies = [
+ "fs2",
+ "hex",
+ "libc",
+ "osi-core",
+ "osi-platform-core",
+ "osi-supervisor",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "osi-core"
 version = "0.1.0"
 dependencies = [
@@ -3995,6 +4060,25 @@ dependencies = [
  "time",
  "unicode-normalization",
  "uuid",
+]
+
+[[package]]
+name = "osi-memfs"
+version = "0.1.0"
+source = "git+https://github.com/jameshyojaelee/osi?rev=53e98c7e2a3295695a562bc2b4a2ab363e4feda2#53e98c7e2a3295695a562bc2b4a2ab363e4feda2"
+
+[[package]]
+name = "osi-ms-core"
+version = "0.1.0"
+source = "git+https://github.com/jameshyojaelee/osi?rev=53e98c7e2a3295695a562bc2b4a2ab363e4feda2#53e98c7e2a3295695a562bc2b4a2ab363e4feda2"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "libc",
+ "osi-memfs",
+ "serde",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4334,7 +4418,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pixelogy-codecs"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "bytemuck",
  "flate2",
@@ -4358,7 +4442,7 @@ dependencies = [
 
 [[package]]
 name = "pixelogy-engine"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "blake3",
  "bytemuck",
@@ -5123,6 +5207,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsqlite-vfs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rstar"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5136,9 +5229,9 @@ dependencies = [
 
 [[package]]
 name = "rusqlite"
-version = "0.32.1"
+version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7753b721174eb8ff87a9a0e799e2d7bc3749323e773db92e0984debb00019d6e"
+checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
 dependencies = [
  "bitflags",
  "fallible-iterator",
@@ -5677,6 +5770,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "signature"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5832,13 +5935,14 @@ dependencies = [
 
 [[package]]
 name = "spectra-io"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "bondsmith-memfs",
  "flate2",
  "libc",
  "num-complex",
+ "osi-ms-core",
  "serde",
  "sha2 0.10.9",
  "thiserror 2.0.21",
@@ -5862,6 +5966,16 @@ checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
 dependencies = [
  "base64ct",
  "der 0.8.3",
+]
+
+[[package]]
+name = "sqlite-wasm-rs"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
+dependencies = [
+ "cc",
+ "rsqlite-vfs",
 ]
 
 [[package]]
@@ -6272,15 +6386,17 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-bondsmith"
-version = "1.1.0"
+version = "1.3.1"
 dependencies = [
  "base64 0.22.1",
  "bondsmith-ai",
+ "bondsmith-engine",
  "chem-clipboard",
  "chem-layout",
  "chem-model",
  "chem-rdkit-bridge",
  "chem-render",
+ "libc",
  "nmr-dsp",
  "serde",
  "serde_json",
@@ -6295,7 +6411,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-figsmith"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "figsmith-core",
@@ -6310,7 +6426,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-flowcyto"
-version = "0.1.14"
+version = "0.1.17"
 dependencies = [
  "rayon",
  "serde",
@@ -6336,6 +6452,19 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "tauri-plugin-osi-agent"
+version = "0.1.0"
+dependencies = [
+ "osi-agent",
+ "osi-core",
+ "osi-supervisor",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]
@@ -6370,7 +6499,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-pixelogy"
-version = "0.2.0"
+version = "0.2.2"
 dependencies = [
  "http",
  "pixelogy-codecs",
@@ -6385,7 +6514,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-pstash"
-version = "0.2.1"
+version = "0.2.6"
 dependencies = [
  "base64 0.22.1",
  "reqwest 0.13.5",
@@ -6400,7 +6529,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-sigcurve"
-version = "0.3.2"
+version = "0.3.4"
 dependencies = [
  "base64 0.22.1",
  "reqwest 0.12.28",
@@ -6677,6 +6806,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-link 0.101.0",

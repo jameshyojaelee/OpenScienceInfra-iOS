@@ -28,8 +28,10 @@ tauri-plugin-osi-platform = { path = "../plugins/tauri-plugin-osi-platform" }
 tauri = { version = "2", features = ["dynamic-acl"] }
 tauri-plugin-osi = { path = "../../OpenScienceInfra/crates/tauri-plugin-osi" }
 tauri-plugin-osi-store = { path = "../../OpenScienceInfra/crates/tauri-plugin-osi-store" }
+tauri-plugin-osi-agent = { path = "../../OpenScienceInfra/crates/tauri-plugin-osi-agent" }
 osi-core = { path = "../../OpenScienceInfra/crates/osi-core" }
 osi-supervisor = { path = "../../OpenScienceInfra/crates/osi-supervisor" }
+osi-agent = { path = "../../OpenScienceInfra/crates/osi-agent" }
 
 [target.'cfg(not(target_os = "ios"))'.dev-dependencies]
 ed25519-dalek = "2.2"

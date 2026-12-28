@@ -224,7 +224,7 @@ pub struct OpenFileEventPayload {
 
 pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
   var CONTROL_TOKEN = "__OSI_STRICT_OFFLINE_TOKEN__";
-  var CSP_CONTENT = "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost osiapp: http://osiapp.localhost https://osiapp.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; form-action 'none'; frame-src 'none'";
+  var CSP_CONTENT = "connect-src 'self' ipc: http://ipc.localhost tauri://localhost https://tauri.localhost osiapp: http://osiapp.localhost https://osiapp.localhost bioimg: http://bioimg.localhost https://bioimg.localhost figasset: http://figasset.localhost https://figasset.localhost; form-action 'none'; frame-src osiwidget: http://osiwidget.localhost https://osiwidget.localhost";
   var osiStrictOfflineLocked = true;
   function ensureStrictOfflineCspMeta() {
     try {
@@ -307,8 +307,8 @@ pub(crate) const STRICT_OFFLINE_EGRESS_LOCK_SCRIPT: &str = r##"(function () {
         return h === "ipc.localhost" || h === "tauri.localhost";
       }
       if (u.origin === window.location.origin) return true;
-      if (p === "ipc:" || p === "tauri:" || p === "osiapp:" || p === "bioimg:" || p === "figasset:" || p === "blob:" || p === "data:") return true;
-      if ((p === "http:" || p === "https:") && (h === "ipc.localhost" || h === "tauri.localhost" || h === "bioimg.localhost" || h === "figasset.localhost" || h === "osiapp.localhost" || /^osiapp\.[a-z0-9-]+\.localhost$/.test(h))) return true;
+      if (p === "ipc:" || p === "tauri:" || p === "osiapp:" || p === "osiwidget:" || p === "bioimg:" || p === "figasset:" || p === "blob:" || p === "data:") return true;
+      if ((p === "http:" || p === "https:") && (h === "ipc.localhost" || h === "tauri.localhost" || h === "bioimg.localhost" || h === "figasset.localhost" || h === "osiapp.localhost" || h === "osiwidget.localhost" || /^osiapp\.[a-z0-9-]+\.localhost$/.test(h))) return true;
       return false;
     } catch (_) {
       return false;
@@ -583,6 +583,8 @@ pub fn run() {
     {
         let hub_config = desktop::default_hub_config()
             .expect("error while resolving Open Science Infra desktop HubConfig");
+        let agent_config = desktop::default_agent_config()
+            .expect("error while resolving Open Science Infra desktop AgentConfig");
         builder = builder
             .manage(desktop::LaunchedStudioWindows::default())
             .plugin(tauri_plugin_osi_platform::init_with_strict_offline_hook(
@@ -593,6 +595,9 @@ pub fn run() {
             // handler (`register_uri_scheme_protocol("osiapp", ...)`) backed by `DynamicStore`
             // and `OsiAppProtocolHandler` (strict path containment, window binding, and CSP).
             .plugin(tauri_plugin_osi_store::init(hub_config))
+            // Registers Hub-only `plugin:osi-agent|*` AND the read-only `osiwidget://` protocol
+            // serving compile-time bundled MCP-Apps widgets inside sandboxed iframes.
+            .plugin(tauri_plugin_osi_agent::init(agent_config))
             .invoke_handler(tauri::generate_handler![
                 osi_host_enabled_studios,
                 osi_host_drain_pending_open_files,
@@ -893,7 +898,7 @@ mod tests {
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("DOMContentLoaded"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("MutationObserver"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("form-action 'none'"));
-        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("frame-src 'none'"));
+        assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("frame-src osiwidget: http://osiwidget.localhost https://osiwidget.localhost"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("LockedWebSocket"));
         assert!(STRICT_OFFLINE_EGRESS_LOCK_SCRIPT.contains("LockedEventSource"));
         assert!(
