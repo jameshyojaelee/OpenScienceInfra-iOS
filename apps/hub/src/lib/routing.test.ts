@@ -36,6 +36,20 @@ describe('extension -> studio routing (generated studios.json)', () => {
     expect(routeFileToStudio('OSI-Vault/Chemistry/compound.fid/', STUDIOS)?.slug).toBe('bondsmith');
   });
 
+  it.each([
+    ['Run #3.csv', 'sigcurve'],
+    ['Ready?.csv', 'sigcurve'],
+    ['Series.csv?2.tif', 'pixelogy'],
+    ['Series.csv#2.tif', 'pixelogy'],
+    ['OSI-Vault/Imaging/Day #3/plot.ome.tif', 'pixelogy'],
+    ['https://example.org/series.csv#2.tif', 'sigcurve'],
+    ['file:///var/mobile/plot.tif?preview=1#table.csv', 'pixelogy'],
+    ['//example.org/series.csv#plot.tif', 'sigcurve'],
+    ['https://example.org/series.csv?preview=plot.tif', 'sigcurve'],
+  ])('uses the local suffix or URL path for %s', (name, slug) => {
+    expect(routeFileToStudio(name, STUDIOS)?.slug).toBe(slug);
+  });
+
   it('returns null for unknown, extension-less, or empty names', () => {
     expect(routeFileToStudio('notes.unknownext', STUDIOS)).toBeNull();
     expect(routeFileToStudio('README', STUDIOS)).toBeNull();
