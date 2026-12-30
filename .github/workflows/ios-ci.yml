@@ -19,10 +19,15 @@ concurrency:
   group: ios-ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+
 jobs:
   host-and-plugin-tests:
     name: Host & Platform Plugin Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +54,7 @@ jobs:
   rdkit-xcframework:
     name: Build & Cache BondSmith ChemRdkit.xcframework
     runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,6 +78,7 @@ jobs:
   build-studio-modules:
     name: Build Studio Module (${{ matrix.studio }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +116,12 @@ jobs:
         with:
           repository: ${{ matrix.repo }}
       - uses: actions/setup-node@v4
-        if: matrix.pm != 'static'
+        if: matrix.pm == 'npm'
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-node@v4
+        if: matrix.pm == 'pnpm'
         with:
           node-version: '22'
       - uses: pnpm/action-setup@v4
@@ -138,6 +150,7 @@ jobs:
   ios-simulator-build-and-smoke:
     name: Xcode iOS Simulator Build & Smoke Test
     runs-on: macos-15
+    timeout-minutes: 60
     needs: [host-and-plugin-tests, rdkit-xcframework, build-studio-modules]
     steps:
       - uses: actions/checkout@v4
@@ -170,23 +183,25 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: OpenScienceInfra-iOS/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
-      - name: Install host deps, sync all 7 studios, build & test Hub
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: OpenScienceInfra-iOS/src-tauri
+      - name: Install host deps, sync all 7 studios, and build Hub
         working-directory: OpenScienceInfra-iOS
         run: |
           npm ci
           npm run sync:studios:strict
-          npm run typecheck
-          npm run test
           npm run build:hub
       - name: Rust tests & cross-check all studio plugins + unified host
         working-directory: OpenScienceInfra-iOS
         env:
           CARGO_BUILD_JOBS: '2'
         run: |
-          cargo test --manifest-path plugins/tauri-plugin-osi-platform/Cargo.toml
           cargo test --manifest-path src-tauri/Cargo.toml --features all-studios
           cargo check --manifest-path src-tauri/Cargo.toml --features all-studios --target aarch64-apple-ios-sim
           cargo check --manifest-path src-tauri/Cargo.toml --features all-studios --target aarch64-apple-ios
