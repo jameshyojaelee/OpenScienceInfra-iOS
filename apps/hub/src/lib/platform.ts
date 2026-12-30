@@ -8,7 +8,7 @@ import {
 } from '@osi/mobile-kit';
 import type { ConnectReport } from '../components/ConnectAiWizard';
 import { MOCK_HANDOFFS, MOCK_VAULT_FILES } from './mockData';
-import { baseName, extensionCandidates, routeFileToStudio, type LaunchOptions } from './routing';
+import { baseName, createBatchRunId, extensionCandidates, routeFileToStudio, type LaunchOptions } from './routing';
 import type { PrivacyTier } from './runs';
 import { STUDIOS } from './studios';
 
@@ -258,11 +258,14 @@ function sanitizeImportedRelName(rawName: string): string {
 
 async function importBrowserFilesIntoNativeVault(files: readonly File[]): Promise<PickedFile[]> {
   const out: PickedFile[] = [];
+  const importId = createBatchRunId();
   for (const f of files) {
     const safeName = sanitizeImportedRelName(f.name);
     const matched = routeFileToStudio(safeName, STUDIOS);
     const studioTarget = matched?.slug ?? 'handoff';
-    const relName = matched ? safeName : `Imports/${safeName}`;
+    // Vault writes replace existing paths. Keep each selection and each file distinct,
+    // even when two names become identical after sanitizing.
+    const relName = `Imports/${importId}/${out.length + 1}/${safeName}`;
     const bytes = new Uint8Array(await f.arrayBuffer());
     out.push(await osiPlatform.vaultWriteBytes(studioTarget, relName, bytesToBase64(bytes)));
   }
