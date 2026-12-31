@@ -1426,7 +1426,7 @@ mod tests {
         assert_eq!(drained[0].path, "/Users/clinician/JaneDoe_MRN0012345.svs");
         assert!(pending.0.lock().unwrap().is_empty());
 
-        // Loop 11 P1-2: `osi_host_enabled_studios` also enforces Hub-only caller identity.
+        // `osi_host_enabled_studios` also enforces Hub-only caller identity.
         assert_eq!(
             crate::enabled_studios_for_caller(&studio_wv).unwrap_err(),
             "forbidden: hub-only command"

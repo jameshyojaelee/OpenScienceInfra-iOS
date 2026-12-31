@@ -36,12 +36,12 @@ steps:
       time_min: 30
 `;
 
-const NE1_PRESET: HpcEnvironment = {
-  id: 'ne1-node0',
-  name: 'NYGC HPC (ne1-node0)',
-  sshAlias: 'ne1-node0',
-  remoteScratchRoot: '/scratch/jameslee/projects',
-  defaultPartition: 'pe2',
+const DEFAULT_HPC_PRESET: HpcEnvironment = {
+  id: 'hpc-cluster',
+  name: 'HPC Cluster (Slurm)',
+  sshAlias: 'hpc-cluster',
+  remoteScratchRoot: '/scratch/user/projects',
+  defaultPartition: 'cpu',
   defaultAccount: null,
   remoteOsiBin: 'openscienceinfra',
   remoteAcpCmd: 'claude --acp',
@@ -64,7 +64,7 @@ export function HpcClusterPanel({
     name: '',
     sshAlias: '',
     remoteScratchRoot: '/scratch/user/osi-runs',
-    defaultPartition: 'pe2',
+    defaultPartition: 'cpu',
     defaultAccount: null,
     remoteOsiBin: 'openscienceinfra',
     remoteAcpCmd: null,
@@ -207,13 +207,13 @@ export function HpcClusterPanel({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              data-testid="hpc-add-ne1-preset"
+              data-testid="hpc-add-default-preset"
               disabled={busy || strictOffline}
-              onClick={() => void handleSaveEnv(NE1_PRESET)}
+              onClick={() => void handleSaveEnv(DEFAULT_HPC_PRESET)}
               className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-300/30 bg-sky-300/10 px-2 text-[11px] font-medium text-sky-100 hover:bg-sky-300/20 disabled:opacity-40"
             >
               <Plus className="h-3 w-3" aria-hidden="true" />
-              Add ne1-node0
+              Add HPC Cluster
             </button>
             <button
               type="button"

@@ -242,7 +242,7 @@ fn commands_round_trip_through_ipc() {
     }
 
     // Studio webviews cannot impersonate another studio's Vault folder, spoof handoff source,
-    // or toggle Strict Offline Mode (P0-OSI-4 & P0-OSI-5).
+    // or toggle Strict Offline Mode.
     app.add_capability(
         tauri::ipc::CapabilityBuilder::new("studio-test")
             .window("studio-flowcyto")

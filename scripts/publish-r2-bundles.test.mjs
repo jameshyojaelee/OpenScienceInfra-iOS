@@ -532,7 +532,7 @@ test('safe --keygen and CLI --upload keyset guards refuse missing/deterministic/
   }
 });
 
-test('P0-6: rejects symlink escape in outDir/bundles, 0644/symlinked private keys, unverified parity --upload, and tampered github-pages/manifest sha256', () => {
+test('rejects symlink escape in outDir/bundles, 0644/symlinked private keys, unverified parity --upload, and tampered github-pages/manifest sha256', () => {
   const { tmpRoot, repoRoot } = createIsolatedRepoFixture({ studios: [SYNTHETIC_STUDIOS[0]] });
   try {
     // 1. Symlinked `<outDir>/bundles` pointing at a sibling victim directory MUST be refused before rmSync!
@@ -609,7 +609,7 @@ test('P0-6: rejects symlink escape in outDir/bundles, 0644/symlinked private key
   }
 });
 
-test('Loop 11 P0-5 & P0-6: verifyR2Parity catches generated/disk bundle drift, and buildR2BundlesPackage matches sourceBundleSha256 + emits entrySha256', () => {
+test('verifyR2Parity catches generated/disk bundle drift, and buildR2BundlesPackage matches sourceBundleSha256 + emits entrySha256', () => {
   const { tmpRoot, repoRoot } = createIsolatedRepoFixture({ studios: [SYNTHETIC_STUDIOS[0]] });
   try {
     // 1. Drift in apps/hub/src/generated/studios.json MUST fail verifyR2Parity!
@@ -641,7 +641,7 @@ test('Loop 11 P0-5 & P0-6: verifyR2Parity catches generated/disk bundle drift, a
     fs.rmSync(genDir, { recursive: true, force: true });
     fs.rmSync(path.join(repoRoot, 'apps', 'hub', 'public', 'studios'), { recursive: true, force: true });
 
-    // 2. P0-6: Simulate a lockfile produced by `sync-studios.mjs --update-lock` where `bundleSha256`
+    // 2. Simulate a lockfile produced by `sync-studios.mjs --update-lock` where `bundleSha256`
     // is post-PWA-shim-injection while `sourceBundleSha256` is the pre-shim raw dist-ios digest!
     const rawDistSha = lock.studios[0].bundleSha256;
     const postShimSha = 'd'.repeat(64);
@@ -677,13 +677,13 @@ test('Loop 11 P0-5 & P0-6: verifyR2Parity catches generated/disk bundle drift, a
   }
 });
 
-test('Loop 12/13 P1-6 & P1-10: validates non-web-wasm apps before signing, enforces TUF consistent-snapshot upload ordering, rejects .p8/id_ed25519 secrets, and hardens canonicalJson', () => {
-  // 1. P1-10: canonicalJson rejects lone UTF-16 surrogates and unwraps Date.prototype.toJSON
+test('validates non-web-wasm apps before signing, enforces TUF consistent-snapshot upload ordering, rejects .p8/id_ed25519 secrets, and hardens canonicalJson', () => {
+  // 1. canonicalJson rejects lone UTF-16 surrogates and unwraps Date.prototype.toJSON
   assert.throws(() => canonicalJson('\uD800'), /surrogate/i);
   assert.throws(() => canonicalJson({ ['\uDC00']: 1 }), /surrogate/i);
   assert.equal(canonicalJson(new Date(0)), '"1970-01-01T00:00:00.000Z"');
 
-  // 2. P1-6: poisoned non-web-wasm app (uv-python) in public/registry.json MUST be refused before signing!
+  // 2. Poisoned non-web-wasm app (uv-python) in public/registry.json MUST be refused before signing!
   const { tmpRoot, repoRoot } = createIsolatedRepoFixture({ studios: [SYNTHETIC_STUDIOS[0]] });
   try {
     const regPath = path.join(repoRoot, 'apps', 'hub', 'public', 'registry.json');
@@ -749,7 +749,7 @@ test('Loop 12/13 P1-6 & P1-10: validates non-web-wasm apps before signing, enfor
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 
-  // 3. P1-6: expanded secret file denylist rejects .p8, id_ed25519, id_rsa, .jks, credentials.json
+  // 3. Expanded secret file denylist rejects .p8, id_ed25519, id_rsa, .jks, credentials.json
   for (const secretName of ['AuthKey_1234.p8', 'id_ed25519', 'id_rsa', 'keystore.jks', 'credentials.json']) {
     const fix = createIsolatedRepoFixture({
       studios: [SYNTHETIC_STUDIOS[0]],

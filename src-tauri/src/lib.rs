@@ -905,7 +905,7 @@ mod tests {
             STRICT_OFFLINE_EGRESS_LOCK_SCRIPT
                 .contains("Object.defineProperty(XMLHttpRequest.prototype, \"open\"")
         );
-        // P1-2: tokenized unlock script allows host to unlock main on desktop toggle without exposing an unauthenticated unlock
+        // Tokenized unlock script allows host to unlock main on desktop toggle without exposing an unauthenticated unlock
         let tok = StrictOfflineControlToken::generate();
         assert_eq!(tok.as_str().len(), 32);
         let lock_js = strict_offline_egress_lock_script(tok.as_str());
@@ -918,7 +918,7 @@ mod tests {
     }
 
     #[test]
-    fn loop11_p1_3_routes_all_vault_extensions_one_to_one() {
+    fn routes_all_vault_extensions_one_to_one() {
         let vault_only_cases = [
             ("xls", "sigcurve"),
             ("txt", "sigcurve"),

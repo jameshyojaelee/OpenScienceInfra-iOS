@@ -4,7 +4,7 @@
  * When running inside the native Tauri v2 iOS/Desktop app, `__TAURI_INTERNALS__` is already
  * present and this shim stays completely inert (zero interference with native Swift/Rust bridges).
  *
- * Hardened in Loop 3:
+ * Security guarantees:
  * - Fail-closed percent-decoded caller identity (`/%73tudios/<slug>/`, `//studios/<slug>/`,
  *   `/Studios/<slug>/` -> `<slug>`, unknown routes -> `'untrusted'`, NEVER `'hub'`).
  * - `history.replaceState` / `pushState` path-escape guard on non-Hub studio documents.

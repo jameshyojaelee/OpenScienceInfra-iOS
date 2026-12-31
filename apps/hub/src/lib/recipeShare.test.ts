@@ -527,7 +527,7 @@ describe('chat round trip', () => {
   });
 });
 
-describe('Loop 10 security & provenance hardening in recipeShare / runs', () => {
+describe('security & provenance hardening in recipeShare / runs', () => {
   it('confines hostile host paths in parseOsiPullManifest and blocks host-escaped rawFiles in buildSharePackage', () => {
     const pulled = parseOsiPullManifest(
       JSON.stringify({

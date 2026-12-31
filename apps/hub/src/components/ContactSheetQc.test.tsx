@@ -597,7 +597,7 @@ describe('keyboard review workflow, suppression, and undo stack', () => {
     expect(verifyContactSheetAudit(buildContactSheetAuditJson(state.run))).toBe(true);
   });
 
-  it('Loop 11 P0-1 & P1-1: fails closed when undo Vault write rejects, blocks Shift+key and off-grid button shortcuts, and guards strict_offline clipboard copy', async () => {
+  it('fails closed when undo Vault write rejects, blocks Shift+key and off-grid button shortcuts, and guards strict_offline clipboard copy', async () => {
     let failNextWrite = false;
     const { state, onRecordReview, unmount } = setup(flow, {
       onRecordReview: async () => {
@@ -647,7 +647,7 @@ describe('keyboard review workflow, suppression, and undo stack', () => {
     expect(screen.getByTestId('qc-error').textContent).toMatch(/Strict Offline Mode/i);
   });
 
-  it('Loop 11 P0-1 & P2-1: invalidates overlapping undo snapshots after engine recompute updates metrics and syncs DesignPanel on in-place run changes', async () => {
+  it('invalidates overlapping undo snapshots after engine recompute updates metrics and syncs DesignPanel on in-place run changes', async () => {
     const onRecompute = vi.fn(async (_run: HubRun, sampleIds: string[]) =>
       Object.fromEntries(
         sampleIds.map((id) => [
@@ -666,7 +666,7 @@ describe('keyboard review workflow, suppression, and undo stack', () => {
     // Overlapping undo entry was cleared so stale metrics cannot be restored over freshly recomputed results
     expect(disabled('undo-review')).toBe(true);
 
-    // P2-1: updating run.design in-place (same runId) syncs DesignPanel inputs cleanly
+    // Updating run.design in-place (same runId) syncs DesignPanel inputs cleanly
     const updatedRun: HubRun = {
       ...state.run,
       design: {

@@ -252,7 +252,7 @@ describe('registry signatures', () => {
     expect(await verifySignedRegistry(registry, options)).toMatchObject({ ok: false, code: 'INVALID_SIGNATURE' });
   });
 
-  it('Loop 11 P0-5: enforces 2-of-3 Ed25519 signature threshold (distinct keyId & key bytes), allowlisted HTTPS origins, hostVersion, and entrySha256 verification', async () => {
+  it('enforces 2-of-3 Ed25519 signature threshold (distinct keyId & key bytes), allowlisted HTTPS origins, hostVersion, and entrySha256 verification', async () => {
     // Generate 3 distinct Ed25519 keypairs
     const makePair = async () =>
       (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;

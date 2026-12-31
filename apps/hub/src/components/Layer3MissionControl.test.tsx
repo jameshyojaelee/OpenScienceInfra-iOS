@@ -31,10 +31,10 @@ function makeMockLayer3Client() {
       approvalId: 'apr_slurm_1',
       threadId: 'thr_hpc_1',
       kind: 'slurm_submit',
-      summary: 'Submit Slurm recipe to ne1-node0 (1 steps, up to 4 CPUs / 16.0 GB RAM / 30 min)',
+      summary: 'Submit Slurm recipe to hpc-cluster (1 steps, up to 4 CPUs / 16.0 GB RAM / 30 min)',
       payload: {
-        sshAlias: 'ne1-node0',
-        partition: 'pe2',
+        sshAlias: 'hpc-cluster',
+        partition: 'cpu',
         maxCpus: 4,
         maxMemGb: 16,
         maxTimeMin: 30,
@@ -53,7 +53,7 @@ function makeMockLayer3Client() {
     pairedDevices: [
       {
         deviceId: 'dev_iphone_1',
-        deviceName: 'James iPhone 16 Pro',
+        deviceName: 'Lab Companion Phone',
         publicKeyHex: 'bb'.repeat(32),
         pairedAt: '2026-12-27T18:00:00Z',
       },
@@ -230,7 +230,7 @@ function makeMockLayer3Client() {
         projectId: input.projectId ?? 'default',
         slurmJobId: '987654',
         status: 'SUBMITTED',
-        remoteWorkDir: '/scratch/jameslee/projects/osi-job42',
+        remoteWorkDir: '/scratch/user/projects/osi-job42',
         resourcesSummary: { maxCpus: 4, maxMemGb: 16 },
         lastLogTail: 'Submitted batch job 987654',
         createdAt: '2026-12-27T18:12:00Z',
@@ -357,7 +357,7 @@ describe('Layer 3 Mission Control: DualDiff, HPC/Slurm, Ed25519 Companion & Para
     expect(screen.getByTestId('dual-diff-code').textContent).toContain('+alpha <- 0.05');
   });
 
-  it('links ne1-node0 HPC cluster, submits Slurm recipe, polls, pulls blinded outputs, and hard-locks under StrictOffline', async () => {
+  it('links hpc-cluster HPC cluster, submits Slurm recipe, polls, pulls blinded outputs, and hard-locks under StrictOffline', async () => {
     const { client } = makeMockLayer3Client();
     const onOutputsPulled = vi.fn();
 
@@ -372,9 +372,9 @@ describe('Layer 3 Mission Control: DualDiff, HPC/Slurm, Ed25519 Companion & Para
     );
 
     await act(async () => {
-      fireEvent.click(screen.getByTestId('hpc-add-ne1-preset'));
+      fireEvent.click(screen.getByTestId('hpc-add-default-preset'));
     });
-    expect(await screen.findByTestId('hpc-env-ne1-node0')).toBeTruthy();
+    expect(await screen.findByTestId('hpc-env-hpc-cluster')).toBeTruthy();
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('hpc-submit-slurm-btn'));
@@ -481,7 +481,7 @@ describe('Layer 3 Mission Control: DualDiff, HPC/Slurm, Ed25519 Companion & Para
     // Switch inspector to Unified Approvals tab and approve the pending Slurm resource card
     fireEvent.click(screen.getByTestId('mc-tab-approvals'));
     const slurmCard = await screen.findByTestId('approval-card-apr_slurm_1');
-    expect(slurmCard.textContent).toContain('ne1-node0');
+    expect(slurmCard.textContent).toContain('hpc-cluster');
     expect(slurmCard.textContent).toContain('4 CPUs');
     await act(async () => {
       fireEvent.click(screen.getByTestId('approval-approve-apr_slurm_1'));

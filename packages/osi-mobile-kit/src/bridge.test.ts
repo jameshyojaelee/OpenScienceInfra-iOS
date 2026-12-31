@@ -212,7 +212,7 @@ describe('@osi/mobile-kit bridge', () => {
     expect(() => resolveStudioBinaryUrl('sigcurve', 'assets/%2e%2e/fit.wasm')).toThrow(/forbidden/i);
     expect(() => resolveStudioBinaryUrl('sigcurve', '.hidden/fit.wasm')).toThrow(/hidden/i);
 
-    // Loop 12/13 P1-7: reject version traversal (`..`) and non-HTTPS base URLs
+    // Reject version traversal (`..`) and non-HTTPS base URLs
     expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { version: '..' })).toThrow(/Invalid studio bundle version/);
     expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { version: '1.0..2' })).toThrow(/Invalid studio bundle version/);
     expect(() => resolveStudioBinaryUrl('pstash', 'index.html', { r2BaseUrl: 'javascript:alert(1)' })).toThrow(/HTTPS/i);
@@ -222,7 +222,7 @@ describe('@osi/mobile-kit bridge', () => {
     ).toThrow(/HTTPS/i);
   });
 
-  it('Loop 12/13 P1-7 & P2-4: invokeStudio validates slug/cmd, listenOsiEvent cleans up leaked callback on error, and attachCanvasGestures handles pen lift + 3->2 pinch re-anchor', async () => {
+  it('invokeStudio validates slug/cmd, listenOsiEvent cleans up leaked callback on error, and attachCanvasGestures handles pen lift + 3->2 pinch re-anchor', async () => {
     const invoke = vi.fn(async () => ({ ok: true }));
     vi.stubGlobal('window', {
       __OSI_HOST__: makeHost({ studioSlug: 'pstash' }),

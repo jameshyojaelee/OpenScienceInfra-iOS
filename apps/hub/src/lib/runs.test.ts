@@ -545,7 +545,7 @@ describe('sanitizeAuditText and buildContactSheetAudit', () => {
     expect(verifyContactSheetAudit(nestedPolluted)).toBe(false);
   });
 
-  it('Loop 11 P0-2 & P2-2: redacts clinical PHI folder segments, short stems, and blinded conditions, hashes clinical filenames, rejects forged/contradictory audits, and never fabricates blindedAtReview', () => {
+  it('redacts clinical PHI folder segments, short stems, and blinded conditions, hashes clinical filenames, rejects forged/contradictory audits, and never fabricates blindedAtReview', () => {
     const clinicalLeaky: HubRun = {
       ...flow,
       runId: 'run_JaneDoe_MRN8821',
@@ -622,7 +622,7 @@ describe('sanitizeAuditText and buildContactSheetAudit', () => {
       ),
     ).toBe(false);
 
-    // P2-2: Unblinded qcComplete run with no review record must NOT fabricate blindedAtReview: true
+    // Unblinded qcComplete run with no review record must NOT fabricate blindedAtReview: true
     const unblindedNoReview: HubRun = {
       ...viability,
       blinded: false,

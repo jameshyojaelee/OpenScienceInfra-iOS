@@ -16,7 +16,7 @@ import {
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('P0-OSI-3: rejects unsafe or traversal studio slugs before any rmSync path join', () => {
+test('rejects unsafe or traversal studio slugs before any rmSync path join', () => {
   for (const bad of ['', '../evil', '../../etc', 'a/b', '.hidden', 'UPPER', '-dash', 'a'.repeat(33)]) {
     assert.throws(() => validateStudioSlug(bad));
     assert.throws(() => assertSafeTargetDir('/tmp/hub/studios', bad));
@@ -28,7 +28,7 @@ test('P0-OSI-3: rejects unsafe or traversal studio slugs before any rmSync path 
   );
 });
 
-test('P0-OSI-3: validates studio manifest schema strictly', () => {
+test('validates studio manifest schema strictly', () => {
   assert.doesNotThrow(() =>
     validateStudioManifest(
       {
@@ -65,7 +65,7 @@ test('P0-OSI-3: validates studio manifest schema strictly', () => {
   );
 });
 
-test('P0-OSI-3: studios.lock.json pins gitCommit and 64-char bundleSha256 for all 7 studios', () => {
+test('studios.lock.json pins gitCommit and 64-char bundleSha256 for all 7 studios', () => {
   const lock = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'studios.lock.json'), 'utf8'));
   assert.ok(lock.studios.length >= 7);
   for (const s of lock.studios) {
@@ -79,7 +79,7 @@ test('P0-OSI-3: studios.lock.json pins gitCommit and 64-char bundleSha256 for al
   assert.equal(cyto?.gitCommit, 'b6379f6');
 });
 
-test('P0-OSI-2 & P0-OSI-4: canonical .csv/.heic routing and CytoCount folder parity across JSON, JS, and Rust', () => {
+test('canonical .csv/.heic routing and CytoCount folder parity across JSON, JS, and Rust', () => {
   const generated = JSON.parse(
     fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/src/generated/studios.json'), 'utf8'),
   );
@@ -101,7 +101,7 @@ test('P0-OSI-2 & P0-OSI-4: canonical .csv/.heic routing and CytoCount folder par
   assert.ok(rustRouting.includes('("cytocount", "CellCounts")'));
 });
 
-test('P0-OSI-1, P0-OSI-2 & P0-OSI-5: PWA shim enforces open_image_path, HEIC, collision-safe imports, and Hub-only offline toggle', () => {
+test('PWA shim enforces open_image_path, HEIC, collision-safe imports, and Hub-only offline toggle', () => {
   const shim = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/osi-pwa-shim.js'), 'utf8');
   assert.ok(shim.includes("case 'open_image_path':"));
   assert.ok(shim.includes("heic: 'pixelogy'"));
@@ -117,7 +117,7 @@ test('P0-OSI-1, P0-OSI-2 & P0-OSI-5: PWA shim enforces open_image_path, HEIC, co
   assert.ok(shim.includes("summary_only"));
 });
 
-test('P0-OSI-5: repository includes MIT LICENSE and Hub-scoped Strict Offline ACL', () => {
+test('repository includes MIT LICENSE and Hub-scoped Strict Offline ACL', () => {
   const license = fs.readFileSync(path.join(REPO_ROOT, 'LICENSE'), 'utf8');
   assert.ok(license.includes('MIT License'));
 
@@ -271,7 +271,7 @@ test('Tier-1 #7: every R2 studio version and URL matches public/registry.json 1:
   }
 });
 
-test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cross-studio vault/plugin isolation, %73tudios/replaceState defense, and sanitized SVG handoffs', async () => {
+test('osi-pwa-shim.js enforces Hub-only offline toggle, cross-studio vault/plugin isolation, %73tudios/replaceState defense, and sanitized SVG handoffs', async () => {
   const crypto = await import('node:crypto');
   const vm = await import('node:vm');
   const { JSDOM } = await import('jsdom');
@@ -436,7 +436,7 @@ test('Loop 3 P0-5 & P2-1: osi-pwa-shim.js enforces Hub-only offline toggle, cros
   assert.equal(deliveredSvg.includes('<rect'), true);
 });
 
-test('Loop 11 P0-6: copyDirRecursive & assertSafeTargetDir reject symlinks, dotfiles, and private key files', () => {
+test('copyDirRecursive & assertSafeTargetDir reject symlinks, dotfiles, and private key files', () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-sync-sec-'));
   try {
     const destRoot = path.join(tmpRoot, 'studios');
@@ -475,7 +475,7 @@ test('Loop 11 P0-6: copyDirRecursive & assertSafeTargetDir reject symlinks, dotf
   }
 });
 
-test('Loop 11 P0-4, P1-3, P1-4 & P1-5: macOS/iOS plist scheme/file-association parity, Vault extension coverage, and CSP hardening', () => {
+test('macOS/iOS plist scheme/file-association parity, Vault extension coverage, and CSP hardening', () => {
   // 1. iOS Info.plist.template includes all 8 schemes (including cytocount) and disables USB file sharing
   const iosPlist = fs.readFileSync(path.join(REPO_ROOT, 'src-tauri/ios/Info.plist.template'), 'utf8');
   for (const scheme of ['openscienceinfra', 'pstash', 'flowcyto', 'pixelogy', 'cytocount', 'bondsmith', 'sigcurve', 'figsmith']) {
@@ -512,7 +512,7 @@ test('Loop 11 P0-4, P1-3, P1-4 & P1-5: macOS/iOS plist scheme/file-association p
   assert.ok(headers.includes("form-action 'self'"));
   assert.ok(headers.includes("frame-src 'none'"));
 
-  // 5. P1-3: fresh R2 sync emits all 36 previously missing Vault extensions into generated routing
+  // 5. Fresh R2 sync emits all 36 previously missing Vault extensions into generated routing
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'osi-vault-ext-'));
   try {
     runSync({ r2Decoupled: true, outputRoot: tmpRoot });
@@ -546,13 +546,13 @@ test('Loop 11 P0-4, P1-3, P1-4 & P1-5: macOS/iOS plist scheme/file-association p
   }
 });
 
-test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, privacy-tier lock, frozen __TAURI__, SW R2 network-first & offline install, and repo hygiene', async () => {
+test('PWA PNG/JPEG/SVG firewall, privacy-tier lock, frozen __TAURI__, SW R2 network-first & offline install, and repo hygiene', async () => {
   const vm = await import('node:vm');
   const zlib = await import('node:zlib');
   const { JSDOM } = await import('jsdom');
   const DomParserCtor = new JSDOM().window.DOMParser;
 
-  // 1. Repo hygiene checks (P1-9 privacy leak removed, HSTS + Permissions-Policy, ios-ci permissions, SECURITY.md)
+  // 1. Repo hygiene checks (no hardcoded scratch paths, HSTS + Permissions-Policy, ios-ci permissions, SECURITY.md)
   const e2eSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/e2e/phase2-e2e.mjs'), 'utf8');
   assert.doesNotMatch(e2eSrc, /\/scratch\//i);
   const headers = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/_headers'), 'utf8');
@@ -686,7 +686,7 @@ test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, priva
   const pInvoke = pstash.__TAURI__.core.invoke;
   const fInvoke = figsmith.__TAURI__.core.invoke;
 
-  // 2. P1-8: window.__TAURI__ is frozen & non-writable; set_privacy_tier blocks self-downgrade
+  // 2. window.__TAURI__ is frozen & non-writable; set_privacy_tier blocks self-downgrade
   assert.equal(Object.isFrozen(pstash.__TAURI__), true);
   assert.equal(Object.isFrozen(pstash.__TAURI__.core), true);
   assert.equal(Object.getOwnPropertyDescriptor(pstash, '__TAURI__').writable, false);
@@ -694,7 +694,7 @@ test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, priva
   assert.equal(await pInvoke('plugin:pstash|set_privacy_tier', { tier: 'strict_offline' }), 'strict_offline');
   await assert.rejects(() => pInvoke('plugin:pstash|set_privacy_tier', { tier: 'summary_only' }), /Permission denied/);
 
-  // 3. P0-2: osi.panel.png/1 strips tEXt PHI chunks, computes cleanSha256 != rawSha256, and rejects corrupt PNGs
+  // 3. osi.panel.png/1 strips tEXt PHI chunks, computes cleanSha256 != rawSha256, and rejects corrupt PNGs
   const pngCreated = await pInvoke('plugin:osi-platform|create_handoff', {
     input: {
       fromStudio: 'pstash',
@@ -732,7 +732,7 @@ test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, priva
     );
   }
 
-  // 4. P0-2: JPEG APP0 JFIF thumbnail PHI is stripped inside inline <image> SVG, and reserved marker 0xF0 is refused
+  // 4. JPEG APP0 JFIF thumbnail PHI is stripped inside inline <image> SVG, and reserved marker 0xF0 is refused
   const jfifWithThumb = Buffer.concat([
     Buffer.from([0xff, 0xd8]), // SOI
     Buffer.from([0xff, 0xe0, 0x00, 0x1c]), // APP0 len=28 (2 + 14 header + 12 bytes thumbnail PHI)
@@ -762,7 +762,7 @@ test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, priva
   const cleanedJpeg = Buffer.from(b64Match[1], 'base64');
   assert.equal(cleanedJpeg.includes(Buffer.from('PHI_PATIENT_')), false, 'APP0 JFIF thumbnail PHI must be stripped');
 
-  // 5. P1-8: reject host paths in metadata/sourceUri and reject unsupported SVG visual attribute `style`
+  // 5. Reject host paths in metadata/sourceUri and reject unsupported SVG visual attribute `style`
   await assert.rejects(
     () =>
       pInvoke('plugin:osi-platform|create_handoff', {
@@ -793,7 +793,7 @@ test('Loop 12/13 P0-2, P0-3, P1-8, P1-9 & P2-3: PWA PNG/JPEG/SVG firewall, priva
     /unsupported visual attribute: style/i,
   );
 
-  // 6. P0-3: sw.js uses network-first for mutable R2 TUF/registry metadata & skips precache fetch when strict_offline=true
+  // 6. sw.js uses network-first for mutable R2 TUF/registry metadata & skips precache fetch when strict_offline=true
   const swSource = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/sw.js'), 'utf8');
   const swCaches = new Map();
   const makeCache = (name) => {
