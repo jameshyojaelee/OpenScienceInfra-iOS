@@ -220,6 +220,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: OpenScienceInfra-iOS/src-tauri
+          cache-on-failure: true
       - name: Install host deps, sync all 7 studios, and build Hub
         working-directory: OpenScienceInfra-iOS
         run: |
@@ -237,6 +238,7 @@ jobs:
       - name: Initialize & build Tauri iOS Simulator app
         working-directory: OpenScienceInfra-iOS
         env:
+          CARGO_BUILD_JOBS: '2'
           BONDSMITH_RDKIT_XCFRAMEWORK: ${{ github.workspace }}/BondSmith/native/rdkit-bridge/build-ios/ChemRdkit.xcframework
         run: |
           npx tauri ios init --ci

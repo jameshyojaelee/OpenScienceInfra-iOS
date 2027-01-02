@@ -10,6 +10,7 @@
     "apps/*"
   ],
   "scripts": {
+    "tauri": "tauri",
     "sync:studios": "node scripts/sync-studios.mjs",
     "sync:studios:strict": "node scripts/sync-studios.mjs --strict",
     "dev:hub": "npm run dev --workspace=@osi/hub",
