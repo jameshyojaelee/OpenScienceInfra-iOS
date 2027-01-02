@@ -9,6 +9,7 @@ An open-source iPhone and iPad app that puts seven lab tools from [opensciencein
 | [Pixelogy](https://github.com/jameshyojaelee/Pixelogy) | Microscopy, blots, gels and histology (research use only) |
 | [CytoCount](https://github.com/jameshyojaelee/CytoCount) | Brightfield and fluorescence cell counting |
 | [BondSmith](https://github.com/jameshyojaelee/BondSmith) | Chemical drawing and 1D/2D NMR |
+| [ChromSmith](https://github.com/jameshyojaelee/ChromSmith) | Chromatography, FPLC/SEC, chiral HPLC and LC-MS *(desktop & web; iOS module planned)* |
 | [SigCurve](https://github.com/jameshyojaelee/SigCurve) | Statistics, curve fitting and graphs |
 | [FigSmith](https://github.com/jameshyojaelee/FigSmith) | Scientific figures and animations |
 
