@@ -103,6 +103,13 @@ describe('helpers', () => {
 });
 
 describe('inspectDroppedFiles', () => {
+  it.each(['blank 1.svs', 'blank #1.svs', 'blank ?1.svs'])('recognizes the slide suffix in %s', (name) => {
+    const result = inspectDroppedFiles([{ name }]);
+    expect(result.files[0]?.kind).toBe('clinical_slide');
+    expect(result.clinicalStrictOffline).toBe(true);
+    expect(result.privacyTier).toBe('strict_offline');
+  });
+
   it('sorts a mixed drop by type and studio', () => {
     const names = ['a.fcs', 'b.gb', 'c.dna', 'd.csv', 'e.pzfx', 'f.mol', 'g.sdf', 'h.jdx', 'i.czi', 'j.OME.TIF', 'k.xyz'];
     const result = inspectDroppedFiles(names.map((name) => ({ name })));

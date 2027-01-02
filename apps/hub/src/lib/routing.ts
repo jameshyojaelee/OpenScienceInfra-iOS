@@ -10,10 +10,11 @@ export const LAUNCH_PARAM_HANDOFF = 'handoff';
 export const LAUNCH_PARAM_FILE = 'file';
 export const LAUNCH_PARAM_RUN = 'run';
 
-/** Basename of a path or URL, without trailing slashes (folders) or query strings. */
+/** Keep local filenames literal. Strip query strings and fragments only from URLs. */
 export function baseName(pathOrName: string): string {
-  const noQuery = pathOrName.split(/[?#]/)[0] ?? '';
-  const trimmed = noQuery.replace(/[\\/]+$/, '');
+  const isUrl = /^(?:[a-z][a-z0-9+.-]*:\/\/|\/\/|file:\/)/i.test(pathOrName);
+  const path = isUrl ? pathOrName.split(/[?#]/, 1)[0] ?? '' : pathOrName;
+  const trimmed = path.replace(/[\\/]+$/, '');
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] ?? '';
 }
