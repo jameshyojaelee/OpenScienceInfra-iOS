@@ -33,7 +33,7 @@ fn build_rs_commands() -> BTreeSet<String> {
 }
 
 #[test]
-fn build_rs_lists_exactly_the_20_contract_commands() {
+fn build_rs_lists_exactly_the_contract_commands() {
     let expected: BTreeSet<String> = [
         "get_system_info",
         "set_strict_offline",
@@ -55,6 +55,13 @@ fn build_rs_lists_exactly_the_20_contract_commands() {
         "list_handoffs",
         "trigger_haptic",
         "ensure_odr_pack",
+        "live_v2_sign_envelope",
+        "live_v2_verify_envelope",
+        "create_ios_pairing_challenge",
+        "verify_ios_pairing_ack",
+        "validate_pencil_stroke_batch",
+        "rectify_quad_homography_params",
+        "evaluate_capture_glare_and_scale",
     ]
     .into_iter()
     .map(String::from)
@@ -343,4 +350,93 @@ fn native_wire_keys_match_swift_decodables() {
     })
     .unwrap();
     assert_eq!(v, json!({"tag": "t", "allowDownload": false}));
+}
+
+#[test]
+fn live_v2_wire_shapes_match_pixelogy_contract_1_to_1() {
+    use crate::live_v2::*;
+
+    // Exact Pixelogy `IosQrPairingChallengeV2` camelCase keys
+    let created = create_ios_pairing_challenge(
+        CreateIosPairingChallengeInput {
+            session_id: Some("ios_contract_001".into()),
+            ws_url: Some("ws://127.0.0.1:47881/osi-live-v2".into()),
+            ttl_ms: Some(120_000),
+            now_ms: Some(1_760_000_000_000),
+            allowed_tools: None,
+        },
+        true,
+    )
+    .unwrap();
+    let ch_val = serde_json::to_value(&created.challenge).unwrap();
+    for key in [
+        "kind",
+        "protocol",
+        "sessionId",
+        "wsUrl",
+        "pairingCode",
+        "hmacSecretB64Url",
+        "issuedAtIso",
+        "expiresAtIso",
+        "allowedTools",
+    ] {
+        assert!(ch_val.get(key).is_some(), "missing challenge key {key}");
+    }
+    assert_eq!(ch_val["kind"], "ios.qr_pairing_challenge.v2");
+    assert_eq!(ch_val["protocol"], "osi-live-v2");
+    assert_eq!(
+        ch_val["allowedTools"],
+        json!([
+            "sam2_box",
+            "sam2_point",
+            "split_knife",
+            "merge_lasso",
+            "neurite_trace",
+            "roi_polygon"
+        ])
+    );
+
+    // Exact Pixelogy `IosQrPairingAckV2` deserialization
+    let ack: IosQrPairingAckV2 = serde_json::from_value(json!({
+        "kind": "ios.qr_pairing_ack.v2",
+        "sessionId": "ios_contract_001",
+        "deviceName": "iPad Pro 13",
+        "iosAppVersion": "0.2.0",
+        "pencilGeneration": "apple_pencil_pro",
+        "pairingCodeSha256": crate::handoff::sha256_hex(created.challenge.pairing_code.as_bytes()),
+        "acceptedAtIso": "2025-10-09T08:53:25.000Z"
+    }))
+    .unwrap();
+    let verified = verify_ios_pairing_ack(
+        &created.challenge,
+        &ack,
+        Some(1_760_000_005_000),
+        true,
+    )
+    .unwrap();
+    assert_eq!(verified.session_id, "ios_contract_001");
+
+    // Exact Pixelogy `IosPencilStrokeV2` deserialization
+    let stroke: IosPencilStrokeV2 = serde_json::from_value(json!({
+        "kind": "ios.pencil_stroke.v2",
+        "sessionId": "ios_contract_001",
+        "imageId": "gel-img-1",
+        "imageSha256": "c".repeat(64),
+        "strokeId": "stroke-42",
+        "seq": 3,
+        "phase": "ended",
+        "tool": "neurite_trace",
+        "labelClassId": 4,
+        "points": [{
+            "xNorm": 0.5,
+            "yNorm": 0.25,
+            "pressure": 0.72,
+            "altitudeRad": 1.15,
+            "azimuthRad": 2.1,
+            "timestampMs": 144.5
+        }]
+    }))
+    .unwrap();
+    let metrics = validate_pencil_stroke(&stroke, Some(&verified.allowed_tools)).unwrap();
+    assert_eq!(metrics.tool, IosPencilToolV2::NeuriteTrace);
 }

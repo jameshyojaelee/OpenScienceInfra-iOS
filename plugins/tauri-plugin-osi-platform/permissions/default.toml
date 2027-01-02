@@ -26,4 +26,11 @@ permissions = [
   "allow-list-handoffs",
   "allow-trigger-haptic",
   "allow-ensure-odr-pack",
+  "allow-live-v2-sign-envelope",
+  "allow-live-v2-verify-envelope",
+  "allow-create-ios-pairing-challenge",
+  "allow-verify-ios-pairing-ack",
+  "allow-validate-pencil-stroke-batch",
+  "allow-rectify-quad-homography-params",
+  "allow-evaluate-capture-glare-and-scale",
 ]

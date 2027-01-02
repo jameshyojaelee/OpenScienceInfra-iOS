@@ -25,6 +25,13 @@ Hub-only privileges live in `osi-platform:hub`.
 - `allow-list-handoffs`
 - `allow-trigger-haptic`
 - `allow-ensure-odr-pack`
+- `allow-live-v2-sign-envelope`
+- `allow-live-v2-verify-envelope`
+- `allow-create-ios-pairing-challenge`
+- `allow-verify-ios-pairing-ack`
+- `allow-validate-pencil-stroke-batch`
+- `allow-rectify-quad-homography-params`
+- `allow-evaluate-capture-glare-and-scale`
 
 ## Permission Table
 
@@ -116,6 +123,32 @@ Denies the create_handoff command without any pre-configured scope.
 <tr>
 <td>
 
+`osi-platform:allow-create-ios-pairing-challenge`
+
+</td>
+<td>
+
+Enables the create_ios_pairing_challenge command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-create-ios-pairing-challenge`
+
+</td>
+<td>
+
+Denies the create_ios_pairing_challenge command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `osi-platform:allow-ensure-odr-pack`
 
 </td>
@@ -135,6 +168,32 @@ Enables the ensure_odr_pack command without any pre-configured scope.
 <td>
 
 Denies the ensure_odr_pack command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:allow-evaluate-capture-glare-and-scale`
+
+</td>
+<td>
+
+Enables the evaluate_capture_glare_and_scale command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-evaluate-capture-glare-and-scale`
+
+</td>
+<td>
+
+Denies the evaluate_capture_glare_and_scale command without any pre-configured scope.
 
 </td>
 </tr>
@@ -194,6 +253,58 @@ Denies the list_handoffs command without any pre-configured scope.
 <tr>
 <td>
 
+`osi-platform:allow-live-v2-sign-envelope`
+
+</td>
+<td>
+
+Enables the live_v2_sign_envelope command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-live-v2-sign-envelope`
+
+</td>
+<td>
+
+Denies the live_v2_sign_envelope command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:allow-live-v2-verify-envelope`
+
+</td>
+<td>
+
+Enables the live_v2_verify_envelope command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-live-v2-verify-envelope`
+
+</td>
+<td>
+
+Denies the live_v2_verify_envelope command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `osi-platform:allow-pick-files`
 
 </td>
@@ -239,6 +350,32 @@ Enables the pick_folder command without any pre-configured scope.
 <td>
 
 Denies the pick_folder command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:allow-rectify-quad-homography-params`
+
+</td>
+<td>
+
+Enables the rectify_quad_homography_params command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-rectify-quad-homography-params`
+
+</td>
+<td>
+
+Denies the rectify_quad_homography_params command without any pre-configured scope.
 
 </td>
 </tr>
@@ -324,6 +461,32 @@ Denies the trigger_haptic command without any pre-configured scope.
 <tr>
 <td>
 
+`osi-platform:allow-validate-pencil-stroke-batch`
+
+</td>
+<td>
+
+Enables the validate_pencil_stroke_batch command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-validate-pencil-stroke-batch`
+
+</td>
+<td>
+
+Denies the validate_pencil_stroke_batch command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `osi-platform:allow-vault-list`
 
 </td>
@@ -395,6 +558,32 @@ Enables the vault_write_bytes command without any pre-configured scope.
 <td>
 
 Denies the vault_write_bytes command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:allow-verify-ios-pairing-ack`
+
+</td>
+<td>
+
+Enables the verify_ios_pairing_ack command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`osi-platform:deny-verify-ios-pairing-ack`
+
+</td>
+<td>
+
+Denies the verify_ios_pairing_ack command without any pre-configured scope.
 
 </td>
 </tr>

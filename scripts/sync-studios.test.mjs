@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import {
   assertSafeBundleEntryName,
   assertSafeTargetDir,
@@ -889,4 +891,176 @@ test('PWA PNG/JPEG/SVG firewall, privacy-tier lock, frozen __TAURI__, SW R2 netw
   });
   await respP;
   assert.equal(fetchCalls.length, 1, 'immutable versioned bundle asset should be served cache-first');
+});
+
+test('osi-live-v2: PWA shim executes QR pairing, HMAC replay guard, Pencil batching, DLT homography & glare/scale pre-flight', async () => {
+  const shimSource = fs.readFileSync(path.join(REPO_ROOT, 'apps/hub/public/osi-pwa-shim.js'), 'utf8');
+  const storage = new Map();
+  const fakeWindow = {
+    location: { pathname: '/', search: '', host: 'localhost', href: 'http://localhost/' },
+    addEventListener: () => {},
+    dispatchEvent: () => true,
+    requestAnimationFrame: (cb) => cb(),
+  };
+  const sandbox = {
+    window: fakeWindow,
+    navigator: { userAgent: 'Mozilla/5.0 (iPad; CPU OS 18_2)', platform: 'MacIntel', maxTouchPoints: 5 },
+    document: {
+      documentElement: { classList: { add: () => {} }, dataset: {}, style: {} },
+      readyState: 'complete',
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, v),
+    },
+    URLSearchParams,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    Map,
+    Set,
+    Array,
+    Object,
+    JSON,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Error,
+    btoa,
+    atob,
+    crypto: globalThis.crypto,
+    setTimeout,
+    clearTimeout,
+    CustomEvent: class CustomEvent {
+      constructor(type, detail) {
+        this.type = type;
+        this.detail = detail;
+      }
+    },
+  };
+  vm.runInNewContext(shimSource, sandbox);
+  const invoke = fakeWindow.__TAURI__.core.invoke;
+
+  await invoke('plugin:osi-platform|set_strict_offline', { enabled: true });
+
+  await assert.rejects(
+    invoke('plugin:osi-platform|create_ios_pairing_challenge', {
+      input: { wsUrl: 'wss://cloud.example.com:47881/osi-live-v2' },
+    }),
+    /OSI_NON_LOCAL_HOST/,
+  );
+
+  const created = await invoke('plugin:osi-platform|create_ios_pairing_challenge', {
+    input: { wsUrl: 'ws://192.168.1.90:47881/osi-live-v2', ttlMs: 60_000 },
+  });
+  assert.equal(created.strictOffline, true);
+  assert.equal(created.transport, 'local_lan');
+
+  const pairingCodeSha256 = crypto
+    .createHash('sha256')
+    .update(created.challenge.pairingCode)
+    .digest('hex');
+  const ack = {
+    kind: 'ios.qr_pairing_ack.v2',
+    sessionId: created.challenge.sessionId,
+    deviceName: 'iPad Pro',
+    iosAppVersion: '0.2.0',
+    pencilGeneration: 'apple_pencil_pro',
+    pairingCodeSha256,
+    acceptedAtIso: new Date().toISOString(),
+  };
+  const session = await invoke('plugin:osi-platform|verify_ios_pairing_ack', {
+    challenge: created.challenge,
+    ack,
+  });
+  assert.equal(session.sessionId, created.challenge.sessionId);
+
+  const batch = await invoke('plugin:osi-platform|validate_pencil_stroke_batch', {
+    input: {
+      expectedSessionId: session.sessionId,
+      lastAcceptedSeq: 0,
+      hmacSecret: session.hmacSecret,
+      strokes: [
+        {
+          kind: 'ios.pencil_stroke.v2',
+          sessionId: session.sessionId,
+          imageId: 'petri-1',
+          imageSha256: 'a'.repeat(64),
+          strokeId: 'st-1',
+          seq: 1,
+          phase: 'began',
+          tool: 'roi_polygon',
+          points: [
+            { xNorm: 0.2, yNorm: 0.2, pressure: 0.8, altitudeRad: 1.1, azimuthRad: 0.4, timestampMs: 5 },
+          ],
+        },
+        {
+          kind: 'ios.pencil_stroke.v2',
+          sessionId: session.sessionId,
+          imageId: 'petri-1',
+          imageSha256: 'a'.repeat(64),
+          strokeId: 'st-stale',
+          seq: 1,
+          phase: 'moved',
+          tool: 'roi_polygon',
+          points: [
+            { xNorm: 0.3, yNorm: 0.3, pressure: 0.8, altitudeRad: 1.1, azimuthRad: 0.4, timestampMs: 9 },
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(batch.acceptedStrokes.length, 1);
+  assert.deepEqual(Array.from(batch.droppedStaleSeqs), [1]);
+
+  const verified = await invoke('plugin:osi-platform|live_v2_verify_envelope', {
+    envelope: batch.signedEnvelopes[0],
+    secret: session.hmacSecret,
+    options: { expectedSourceApp: 'openscienceinfra-ios', expectedTargetApp: 'pixelogy' },
+  });
+  assert.equal(verified.valid, true);
+  assert.equal(verified.strictOffline, true);
+
+  await assert.rejects(
+    invoke('plugin:osi-platform|live_v2_verify_envelope', {
+      envelope: batch.signedEnvelopes[0],
+      secret: session.hmacSecret,
+    }),
+    /OSI_REPLAY_DETECTED/,
+  );
+
+  const hom = await invoke('plugin:osi-platform|rectify_quad_homography_params', {
+    input: {
+      sourceCorners: [
+        [120, 80],
+        [880, 110],
+        [960, 740],
+        [60, 700],
+      ],
+      outputWidthPx: 1200,
+      outputHeightPx: 800,
+      physicalWidthMm: 120,
+    },
+  });
+  assert.ok(hom.reprojectionRmsePx < 1e-8);
+  assert.equal(hom.conditionOk, true);
+  assert.equal(hom.rectifiedUmPerPx, 100);
+
+  const glare = await invoke('plugin:osi-platform|evaluate_capture_glare_and_scale', {
+    input: {
+      lumaSamples: [...Array(95).fill(110), ...Array(5).fill(255)],
+      bitDepth: 8,
+      calibrationReference: {
+        kind: 'plate_96_well',
+        measuredSpanPx: 1277.6,
+        spanAxis: 'outer_length',
+      },
+    },
+  });
+  assert.equal(glare.clippedPct, 5);
+  assert.equal(glare.severity, 'block');
+  assert.equal(glare.umPerPx, 100);
+  assert.equal(glare.calibrationSource, 'plate_96_well');
 });

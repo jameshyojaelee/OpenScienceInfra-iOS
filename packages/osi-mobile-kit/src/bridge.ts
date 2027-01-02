@@ -3,6 +3,27 @@
  * the shared `plugin:osi-platform|*` bridge, and the `plugin:osi-store|*` package store IPC.
  */
 
+import type {
+  CapturePreflightInput,
+  CapturePreflightResult,
+  QuadHomographyInput,
+  QuadHomographyResult,
+} from './arBenchCapture';
+import type {
+  CreatedIosPairingChallenge,
+  CreateIosPairingChallengeInput,
+  IosQrPairingAckV2,
+  IosQrPairingChallengeV2,
+  OsiLiveV2Payload,
+  OsiSignedEnvelopeV2,
+  PencilStrokeBatchInput,
+  PencilStrokeBatchResult,
+  SignOsiEnvelopeInput,
+  VerifiedIosPairingSession,
+  VerifiedOsiEnvelopeResult,
+  VerifyOsiEnvelopeOptions,
+} from './pencilCompanion';
+
 export interface SafeAreaInsets {
   top: number;
   right: number;
@@ -686,6 +707,44 @@ export const osiPlatform = {
     invokeOsiPlatform<{ tag: string; ready: boolean; mountPath: string | null }>('ensure_odr_pack', {
       tag,
     }),
+  liveV2: {
+    signEnvelope: <TPayload extends OsiLiveV2Payload = OsiLiveV2Payload>(
+      input: SignOsiEnvelopeInput<TPayload>,
+      secret: string,
+    ) =>
+      invokeOsiPlatform<OsiSignedEnvelopeV2<TPayload>>('live_v2_sign_envelope', {
+        input,
+        secret,
+      }),
+    verifyEnvelope: <TPayload extends OsiLiveV2Payload = OsiLiveV2Payload>(
+      envelope: OsiSignedEnvelopeV2<TPayload>,
+      secret: string,
+      options?: VerifyOsiEnvelopeOptions,
+    ) =>
+      invokeOsiPlatform<VerifiedOsiEnvelopeResult<TPayload>>('live_v2_verify_envelope', {
+        envelope,
+        secret,
+        options: options ?? null,
+      }),
+    createIosPairingChallenge: (input: CreateIosPairingChallengeInput = {}) =>
+      invokeOsiPlatform<CreatedIosPairingChallenge>('create_ios_pairing_challenge', { input }),
+    verifyIosPairingAck: (
+      challenge: IosQrPairingChallengeV2,
+      ack: IosQrPairingAckV2,
+      nowMs?: number,
+    ) =>
+      invokeOsiPlatform<VerifiedIosPairingSession>('verify_ios_pairing_ack', {
+        challenge,
+        ack,
+        nowMs: nowMs ?? null,
+      }),
+    validatePencilStrokeBatch: (input: PencilStrokeBatchInput) =>
+      invokeOsiPlatform<PencilStrokeBatchResult>('validate_pencil_stroke_batch', { input }),
+    rectifyQuadHomographyParams: (input: QuadHomographyInput) =>
+      invokeOsiPlatform<QuadHomographyResult>('rectify_quad_homography_params', { input }),
+    evaluateCaptureGlareAndScale: (input: CapturePreflightInput) =>
+      invokeOsiPlatform<CapturePreflightResult>('evaluate_capture_glare_and_scale', { input }),
+  },
 };
 
 /**

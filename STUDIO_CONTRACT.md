@@ -136,6 +136,13 @@ Every studio can invoke these native iOS commands (implemented in `OpenScienceIn
 | `plugin:osi-platform\|list_handoffs` | Lists pending/recent cross-studio handoffs |
 | `plugin:osi-platform\|trigger_haptic` | `UIImpactFeedbackGenerator` (`light`, `medium`, `heavy`, `selection`, `success`, `warning`) |
 | `plugin:osi-platform\|ensure_odr_pack` | Requests an Apple On-Demand Resources pack tag (e.g. `figsmith-icons-full`) and returns local mount path |
+| `plugin:osi-platform\|live_v2_sign_envelope` | Signs an `osi-live-v2` payload with HMAC-SHA256 over RFC 8785 canonical JSON |
+| `plugin:osi-platform\|live_v2_verify_envelope` | Verifies an inbound `osi-live-v2` signed envelope (constant-time HMAC-SHA256, TTL/skew, replay guard, local-only origin) |
+| `plugin:osi-platform\|create_ios_pairing_challenge` | Creates a local LAN/USB `IosQrPairingChallengeV2` & `pixelogy-osi://pair?v=2&payload=` QR URI honoring `strict_offline` |
+| `plugin:osi-platform\|verify_ios_pairing_ack` | Verifies an `IosQrPairingAckV2` handshake against a QR challenge (session, expiry, constant-time pairing code digest) |
+| `plugin:osi-platform\|validate_pencil_stroke_batch` | Validates & sequence-orders `IosPencilStrokeV2` batches (normalized coords, pressure, altitude/azimuth, 6 tools) with optional HMAC signing |
+| `plugin:osi-platform\|rectify_quad_homography_params` | Computes exact 4-corner planar homography (Hartley DLT + inverse) and tilt/reprojection QC for crooked bench captures |
+| `plugin:osi-platform\|evaluate_capture_glare_and_scale` | Evaluates real-time specular glare, sensor clipping, and physical `um_per_px` calibration (90 mm Petri dish / 96-well plate / fiducial ruler) |
 
 ### Shared Events Emitted by Host
 - `osi:memory-warning` — Studio MUST flush undo snapshots, tile caches, and unused WebGL buffers.

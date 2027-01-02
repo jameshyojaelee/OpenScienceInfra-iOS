@@ -29,6 +29,13 @@ const COMMANDS: &[&str] = &[
     "list_handoffs",
     "trigger_haptic",
     "ensure_odr_pack",
+    "live_v2_sign_envelope",
+    "live_v2_verify_envelope",
+    "create_ios_pairing_challenge",
+    "verify_ios_pairing_ack",
+    "validate_pencil_stroke_batch",
+    "rectify_quad_homography_params",
+    "evaluate_capture_glare_and_scale",
 ];
 
 fn main() {

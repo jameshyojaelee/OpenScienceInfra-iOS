@@ -1569,9 +1569,532 @@
       case 'ensure_odr_pack':
         return { tag: args.tag || '', ready: true, mountPath: null };
 
+      case 'live_v2_sign_envelope':
+        return liveV2SignEnvelope(args.input || {}, String(args.secret || ''));
+
+      case 'live_v2_verify_envelope':
+        return liveV2VerifyEnvelope(
+          args.envelope,
+          String(args.secret || ''),
+          args.options || {},
+          localStorage.getItem(OFFLINE_KEY) === '1',
+        );
+
+      case 'create_ios_pairing_challenge':
+        return liveV2CreatePairingChallenge(
+          args.input || {},
+          localStorage.getItem(OFFLINE_KEY) === '1',
+        );
+
+      case 'verify_ios_pairing_ack':
+        return liveV2VerifyPairingAck(
+          args.challenge,
+          args.ack,
+          args.nowMs,
+          localStorage.getItem(OFFLINE_KEY) === '1',
+        );
+
+      case 'validate_pencil_stroke_batch':
+        return liveV2ValidatePencilStrokeBatch(args.input || {});
+
+      case 'rectify_quad_homography_params':
+        return liveV2RectifyQuadHomography(args.input || {});
+
+      case 'evaluate_capture_glare_and_scale':
+        return liveV2EvaluateCaptureGlareAndScale(args.input || {});
+
       default:
         throw new Error('Unsupported PWA osi-platform command: ' + cmd);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // osi-live-v2 PWA runtime helpers (local LAN/USB companion + AR pre-flight)
+  // -------------------------------------------------------------------------
+  var LIVE_V2_PROTOCOL = 'osi-live-v2';
+  var LIVE_V2_APPS = ['pixelogy', 'flowcyto', 'pstash', 'figsmith', 'sigcurve', 'openscienceinfra-ios'];
+  var LIVE_V2_TOOLS = ['sam2_box', 'sam2_point', 'split_knife', 'merge_lasso', 'neurite_trace', 'roi_polygon'];
+  var LIVE_V2_QR_PREFIX = 'pixelogy-osi://pair?v=2&payload=';
+  var liveV2ReplayCache = new Map();
+
+  function liveV2CanonicalJson(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return '[' + val.map(liveV2CanonicalJson).join(',') + ']';
+    var keys = Object.keys(val).filter(function (k) { return val[k] !== undefined; }).sort();
+    return '{' + keys.map(function (k) { return JSON.stringify(k) + ':' + liveV2CanonicalJson(val[k]); }).join(',') + '}';
+  }
+
+  function liveV2B64UrlEncode(bytes) {
+    return uint8ToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function liveV2RandomToken(byteLen) {
+    var buf = new Uint8Array(byteLen);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(buf);
+    } else {
+      for (var i = 0; i < byteLen; i++) buf[i] = Math.floor(Math.random() * 256);
+    }
+    return liveV2B64UrlEncode(buf);
+  }
+
+  function liveV2ConstantTimeEq(a, b) {
+    if (a.length !== b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+  }
+
+  function liveV2ValidateLocalUrl(rawUrl, wsOnly, requirePort) {
+    if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 2048 || /[\s\x00-\x1f\x7f\\]/.test(rawUrl)) {
+      throw new Error('OSI_NON_LOCAL_HOST: malformed companion URL');
+    }
+    var m = rawUrl.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
+    if (!m) throw new Error('OSI_NON_LOCAL_HOST: missing scheme');
+    var proto = m[1].toLowerCase() + ':';
+    var okProto = wsOnly
+      ? (proto === 'ws:' || proto === 'wss:')
+      : (proto === 'ws:' || proto === 'wss:' || proto === 'http:' || proto === 'https:');
+    if (!okProto) throw new Error('OSI_NON_LOCAL_HOST: unsupported protocol ' + proto);
+    var authority = rawUrl.slice(m[0].length).split(/[/?#]/)[0] || '';
+    if (!authority || authority.indexOf('@') !== -1) {
+      throw new Error('OSI_NON_LOCAL_HOST: invalid authority');
+    }
+    var hostPart = authority;
+    var portPart = null;
+    if (authority.charAt(0) === '[') {
+      var close = authority.indexOf(']');
+      if (close < 0) throw new Error('OSI_NON_LOCAL_HOST: unclosed IPv6');
+      hostPart = authority.slice(0, close + 1);
+      var rest = authority.slice(close + 1);
+      if (rest) {
+        if (rest.charAt(0) !== ':') throw new Error('OSI_NON_LOCAL_HOST: bad IPv6 suffix');
+        portPart = rest.slice(1);
+      }
+    } else {
+      var colon = authority.indexOf(':');
+      if (colon >= 0) {
+        if (authority.indexOf(':', colon + 1) >= 0) throw new Error('OSI_NON_LOCAL_HOST: bad host:port');
+        hostPart = authority.slice(0, colon);
+        portPart = authority.slice(colon + 1);
+      }
+    }
+    if (portPart !== null) {
+      if (!/^\d{1,5}$/.test(portPart) || (portPart.length > 1 && portPart.charAt(0) === '0')) {
+        throw new Error('OSI_NON_LOCAL_HOST: invalid port');
+      }
+      var pNum = Number(portPart);
+      if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) {
+        throw new Error('OSI_NON_LOCAL_HOST: port out of range');
+      }
+    } else if (requirePort) {
+      throw new Error('OSI_NON_LOCAL_HOST: explicit port required');
+    }
+    var lower = hostPart.toLowerCase();
+    if (lower === '127.0.0.1' || lower === 'localhost' || lower === '[::1]') {
+      return { url: rawUrl, transport: 'loopback_usb' };
+    }
+    if (lower.charAt(0) === '[' && lower.charAt(lower.length - 1) === ']') {
+      var inner = lower.slice(1, -1);
+      if (inner.indexOf('.') === -1 && inner.indexOf('ffff') === -1 &&
+          (/^fe[89ab][0-9a-f]:/i.test(inner) || /^f[cd][0-9a-f]{2}:/i.test(inner))) {
+        return { url: rawUrl, transport: 'local_lan' };
+      }
+      throw new Error('OSI_NON_LOCAL_HOST: non-local IPv6 host rejected');
+    }
+    var octs = lower.split('.');
+    if (octs.length === 4 && octs.every(function (p) { return /^\d{1,3}$/.test(p) && !(p.length > 1 && p.charAt(0) === '0') && Number(p) <= 255; })) {
+      var a = Number(octs[0]);
+      var b = Number(octs[1]);
+      if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254)) {
+        return { url: rawUrl, transport: 'local_lan' };
+      }
+      throw new Error('OSI_NON_LOCAL_HOST: cloud/public IPv4 rejected');
+    }
+    if (lower.slice(-6) === '.local') {
+      var lbl = lower.slice(0, -6);
+      if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(lbl)) {
+        return { url: rawUrl, transport: 'local_lan' };
+      }
+    }
+    throw new Error('OSI_NON_LOCAL_HOST: non-local/cloud host rejected (local LAN/USB companion only)');
+  }
+
+  async function liveV2HmacSha256Hex(secretStr, messageBytes) {
+    var secBytes = new TextEncoder().encode(secretStr);
+    if (secBytes.byteLength < 16) throw new Error('OSI_WEAK_SECRET: secret must be >= 16 bytes');
+    if (!crypto || !crypto.subtle) throw new Error('Web Crypto HMAC-SHA256 unavailable');
+    var key = await crypto.subtle.importKey('raw', secBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    var sig = await crypto.subtle.sign('HMAC', key, messageBytes);
+    return Array.from(new Uint8Array(sig)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  async function liveV2SignEnvelope(input, secret) {
+    if (LIVE_V2_APPS.indexOf(input.sourceApp) < 0 || LIVE_V2_APPS.indexOf(input.targetApp) < 0 || input.sourceApp === input.targetApp) {
+      throw new Error('OSI_APP_MISMATCH: invalid or equal sourceApp/targetApp');
+    }
+    if (!input.payload || typeof input.payload !== 'object' || typeof input.payload.kind !== 'string' || !input.payload.kind) {
+      throw new Error('OSI_INVALID_ENVELOPE: payload.kind is required');
+    }
+    var nonce = input.nonce || liveV2RandomToken(24);
+    var sentAtIso = input.sentAtIso || new Date().toISOString();
+    var envelopeId = input.envelopeId || ('osi_' + liveV2RandomToken(16));
+    var unsigned = {
+      protocol: LIVE_V2_PROTOCOL,
+      envelopeId: envelopeId,
+      sourceApp: input.sourceApp,
+      targetApp: input.targetApp,
+      messageType: input.payload.kind,
+      sentAtIso: sentAtIso,
+      nonce: nonce,
+      payload: input.payload,
+    };
+    if (input.seq !== undefined && input.seq !== null) unsigned.seq = input.seq;
+    var signingBytes = new TextEncoder().encode(LIVE_V2_PROTOCOL + '\n' + liveV2CanonicalJson(unsigned));
+    var macHex = await liveV2HmacSha256Hex(secret, signingBytes);
+    return Object.assign({}, unsigned, { hmacAlg: 'HMAC-SHA256', hmacSha256: macHex });
+  }
+
+  async function liveV2VerifyEnvelope(env, secret, opts, strictOffline) {
+    if (!env || env.protocol !== LIVE_V2_PROTOCOL || env.hmacAlg !== 'HMAC-SHA256') {
+      throw new Error('OSI_INVALID_ENVELOPE: bad protocol or hmacAlg');
+    }
+    if (opts && opts.originUrl) liveV2ValidateLocalUrl(opts.originUrl, false, false);
+    if (opts && opts.expectedSourceApp && env.sourceApp !== opts.expectedSourceApp) {
+      throw new Error('OSI_APP_MISMATCH: unexpected sourceApp');
+    }
+    if (opts && opts.expectedTargetApp && env.targetApp !== opts.expectedTargetApp) {
+      throw new Error('OSI_APP_MISMATCH: unexpected targetApp');
+    }
+    var nowMs = (opts && typeof opts.nowMs === 'number') ? opts.nowMs : Date.now();
+    var maxAgeMs = (opts && typeof opts.maxAgeMs === 'number') ? opts.maxAgeMs : 300000;
+    var maxSkewMs = (opts && typeof opts.maxFutureSkewMs === 'number') ? opts.maxFutureSkewMs : 30000;
+    var sentMs = Date.parse(env.sentAtIso);
+    if (!Number.isFinite(sentMs)) throw new Error('OSI_INVALID_ENVELOPE: bad sentAtIso');
+    if (nowMs - sentMs > maxAgeMs) throw new Error('OSI_EXPIRED_ENVELOPE: envelope expired');
+    if (sentMs - nowMs > maxSkewMs) throw new Error('OSI_FUTURE_TIMESTAMP: future timestamp');
+    var unsigned = {
+      protocol: env.protocol,
+      envelopeId: env.envelopeId,
+      sourceApp: env.sourceApp,
+      targetApp: env.targetApp,
+      messageType: env.messageType,
+      sentAtIso: env.sentAtIso,
+      nonce: env.nonce,
+      payload: env.payload,
+    };
+    if (env.seq !== undefined && env.seq !== null) unsigned.seq = env.seq;
+    var signingBytes = new TextEncoder().encode(LIVE_V2_PROTOCOL + '\n' + liveV2CanonicalJson(unsigned));
+    var expectedHex = await liveV2HmacSha256Hex(secret, signingBytes);
+    if (!liveV2ConstantTimeEq(expectedHex, String(env.hmacSha256 || '').toLowerCase())) {
+      throw new Error('OSI_INVALID_SIGNATURE: HMAC-SHA256 verification failed');
+    }
+    var rKey = env.sourceApp + ':' + env.nonce;
+    var prevExp = liveV2ReplayCache.get(rKey);
+    if (prevExp && prevExp > nowMs) throw new Error('OSI_REPLAY_DETECTED: replayed nonce');
+    liveV2ReplayCache.set(rKey, nowMs + maxAgeMs);
+    return { valid: true, envelope: env, verifiedAtMs: nowMs, strictOffline: strictOffline };
+  }
+
+  function liveV2CreatePairingChallenge(input, strictOffline) {
+    var nowMs = typeof input.nowMs === 'number' ? input.nowMs : Date.now();
+    var ttlMs = typeof input.ttlMs === 'number' ? input.ttlMs : 120000;
+    var wsUrl = input.wsUrl || 'ws://127.0.0.1:47881/osi-live-v2';
+    var checked = liveV2ValidateLocalUrl(wsUrl, true, true);
+    var hmacSecret = liveV2RandomToken(32);
+    var challenge = {
+      kind: 'ios.qr_pairing_challenge.v2',
+      protocol: LIVE_V2_PROTOCOL,
+      sessionId: input.sessionId || ('ios_' + liveV2RandomToken(16)),
+      wsUrl: checked.url,
+      pairingCode: liveV2RandomToken(18),
+      hmacSecretB64Url: hmacSecret,
+      issuedAtIso: new Date(nowMs).toISOString(),
+      expiresAtIso: new Date(nowMs + ttlMs).toISOString(),
+      allowedTools: Array.isArray(input.allowedTools) && input.allowedTools.length ? input.allowedTools : LIVE_V2_TOOLS.slice(),
+    };
+    var qrUri = LIVE_V2_QR_PREFIX + liveV2B64UrlEncode(new TextEncoder().encode(liveV2CanonicalJson(challenge)));
+    return {
+      challenge: challenge,
+      qrUri: qrUri,
+      hmacSecret: hmacSecret,
+      transport: checked.transport,
+      strictOffline: strictOffline,
+    };
+  }
+
+  async function liveV2VerifyPairingAck(challenge, ack, nowMsArg, strictOffline) {
+    var checked = liveV2ValidateLocalUrl(challenge && challenge.wsUrl, true, true);
+    if (!ack || ack.kind !== 'ios.qr_pairing_ack.v2' || ack.sessionId !== challenge.sessionId) {
+      throw new Error('OSI_PAIRING_MISMATCH: sessionId or ack kind mismatch');
+    }
+    var nowMs = typeof nowMsArg === 'number' ? nowMsArg : Date.now();
+    if (nowMs > Date.parse(challenge.expiresAtIso)) {
+      throw new Error('OSI_PAIRING_EXPIRED: pairing challenge expired');
+    }
+    var expectedSha = await sha256Hex(new TextEncoder().encode(challenge.pairingCode));
+    if (!liveV2ConstantTimeEq(expectedSha, String(ack.pairingCodeSha256 || '').toLowerCase())) {
+      throw new Error('OSI_PAIRING_MISMATCH: pairingCodeSha256 mismatch');
+    }
+    return {
+      sessionId: challenge.sessionId,
+      wsUrl: challenge.wsUrl,
+      hmacSecret: challenge.hmacSecretB64Url,
+      deviceName: ack.deviceName,
+      iosAppVersion: ack.iosAppVersion,
+      pencilGeneration: ack.pencilGeneration,
+      allowedTools: challenge.allowedTools.slice(),
+      pairedAtIso: ack.acceptedAtIso,
+      transport: checked.transport,
+      strictOffline: strictOffline,
+    };
+  }
+
+  async function liveV2ValidatePencilStrokeBatch(input) {
+    var strokes = Array.isArray(input.strokes) ? input.strokes : [];
+    var allowed = Array.isArray(input.allowedTools) ? input.allowedTools : LIVE_V2_TOOLS;
+    var currentSeq = typeof input.lastAcceptedSeq === 'number' ? input.lastAcceptedSeq : null;
+    var acceptedStrokes = [];
+    var droppedStaleSeqs = [];
+    var metrics = [];
+    var signedEnvelopes = [];
+    for (var i = 0; i < strokes.length; i++) {
+      var st = strokes[i];
+      if (!st || st.kind !== 'ios.pencil_stroke.v2' || allowed.indexOf(st.tool) < 0 || !Array.isArray(st.points) || !st.points.length) {
+        throw new Error('OSI_INVALID_ENVELOPE: invalid pencil stroke');
+      }
+      if (input.expectedSessionId && st.sessionId !== input.expectedSessionId) {
+        throw new Error('OSI_PAIRING_MISMATCH: stroke sessionId mismatch');
+      }
+      if (input.expectedImageSha256 && st.imageSha256 !== input.expectedImageSha256) {
+        throw new Error('OSI_IMAGE_MISMATCH: stroke imageSha256 mismatch');
+      }
+      var pSum = 0; var maxP = 0; var altSum = 0; var pathLen = 0;
+      var minX = Infinity; var minY = Infinity; var maxX = -Infinity; var maxY = -Infinity;
+      for (var k = 0; k < st.points.length; k++) {
+        var pt = st.points[k];
+        if (!Number.isFinite(pt.xNorm) || pt.xNorm < 0 || pt.xNorm > 1 ||
+            !Number.isFinite(pt.yNorm) || pt.yNorm < 0 || pt.yNorm > 1 ||
+            !Number.isFinite(pt.pressure) || pt.pressure < 0 || pt.pressure > 1 ||
+            !Number.isFinite(pt.altitudeRad) || pt.altitudeRad < 0 || pt.altitudeRad > Math.PI / 2 + 1e-6) {
+          throw new Error('OSI_INVALID_ENVELOPE: pencil point out of bounds');
+        }
+        minX = Math.min(minX, pt.xNorm); minY = Math.min(minY, pt.yNorm);
+        maxX = Math.max(maxX, pt.xNorm); maxY = Math.max(maxY, pt.yNorm);
+        pSum += pt.pressure; maxP = Math.max(maxP, pt.pressure); altSum += pt.altitudeRad;
+        if (k > 0) pathLen += Math.hypot(pt.xNorm - st.points[k - 1].xNorm, pt.yNorm - st.points[k - 1].yNorm);
+      }
+      if (currentSeq !== null && st.seq <= currentSeq) {
+        droppedStaleSeqs.push(st.seq);
+        continue;
+      }
+      currentSeq = st.seq;
+      if (input.hmacSecret) {
+        signedEnvelopes.push(await liveV2SignEnvelope({
+          sourceApp: 'openscienceinfra-ios',
+          targetApp: 'pixelogy',
+          payload: st,
+          seq: st.seq,
+        }, input.hmacSecret));
+      }
+      var meanAlt = altSum / st.points.length;
+      metrics.push({
+        strokeId: st.strokeId,
+        seq: st.seq,
+        tool: st.tool,
+        pointCount: st.points.length,
+        meanPressure: Number((pSum / st.points.length).toFixed(4)),
+        maxPressure: Number(maxP.toFixed(4)),
+        meanAltitudeRad: Number(meanAlt.toFixed(4)),
+        meanTiltDeg: Number(Math.max(0, ((Math.PI / 2 - meanAlt) * 180) / Math.PI).toFixed(2)),
+        normPathLength: Number(pathLen.toFixed(6)),
+        normBounds: [Number(minX.toFixed(6)), Number(minY.toFixed(6)), Number(maxX.toFixed(6)), Number(maxY.toFixed(6))],
+      });
+      acceptedStrokes.push(st);
+    }
+    return {
+      acceptedStrokes: acceptedStrokes,
+      droppedStaleSeqs: droppedStaleSeqs,
+      lastSeq: currentSeq,
+      metrics: metrics,
+      signedEnvelopes: signedEnvelopes,
+    };
+  }
+
+  function liveV2RectifyQuadHomography(input) {
+    var pts = input.sourceCorners;
+    var w = Number(input.outputWidthPx);
+    var h = Number(input.outputHeightPx);
+    if (!Array.isArray(pts) || pts.length !== 4 || !Number.isFinite(w) || w <= 0 || !Number.isFinite(h) || h <= 0) {
+      throw new Error('Invalid quad homography input');
+    }
+    var sign = 0;
+    for (var i = 0; i < 4; i++) {
+      var p0 = pts[i]; var p1 = pts[(i + 1) % 4]; var p2 = pts[(i + 2) % 4];
+      var cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
+      if (!Number.isFinite(cross) || Math.abs(cross) < 1e-6) throw new Error('Degenerate quad corners');
+      if (sign === 0) sign = Math.sign(cross);
+      else if (Math.sign(cross) !== sign) throw new Error('Source quad must be strictly convex');
+    }
+    var dst = [[0, 0], [w, 0], [w, h], [0, h]];
+    var A = []; var b = [];
+    for (var j = 0; j < 4; j++) {
+      var x = pts[j][0]; var y = pts[j][1]; var u = dst[j][0]; var v = dst[j][1];
+      A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+      A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+    }
+    for (var col = 0; col < 8; col++) {
+      var piv = col;
+      for (var r = col + 1; r < 8; r++) if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+      if (Math.abs(A[piv][col]) < 1e-12) throw new Error('Singular DLT system');
+      var tmpA = A[col]; A[col] = A[piv]; A[piv] = tmpA;
+      var tmpB = b[col]; b[col] = b[piv]; b[piv] = tmpB;
+      for (var r2 = col + 1; r2 < 8; r2++) {
+        var f = A[r2][col] / A[col][col];
+        for (var c2 = col; c2 < 8; c2++) A[r2][c2] -= f * A[col][c2];
+        b[r2] -= f * b[col];
+      }
+    }
+    var sol = new Array(8).fill(0);
+    for (var r3 = 7; r3 >= 0; r3--) {
+      var sum = b[r3];
+      for (var c3 = r3 + 1; c3 < 8; c3++) sum -= A[r3][c3] * sol[c3];
+      sol[r3] = sum / A[r3][r3];
+    }
+    var H = [sol[0], sol[1], sol[2], sol[3], sol[4], sol[5], sol[6], sol[7], 1];
+    var c00 = H[4] * H[8] - H[5] * H[7]; var c01 = -(H[3] * H[8] - H[5] * H[6]); var c02 = H[3] * H[7] - H[4] * H[6];
+    var c10 = -(H[1] * H[8] - H[2] * H[7]); var c11 = H[0] * H[8] - H[2] * H[6]; var c12 = -(H[0] * H[7] - H[1] * H[6]);
+    var c20 = H[1] * H[5] - H[2] * H[4]; var c21 = -(H[0] * H[5] - H[2] * H[3]); var c22 = H[0] * H[4] - H[1] * H[3];
+    var det = H[0] * c00 + H[1] * c01 + H[2] * c02;
+    var invRaw = [c00 / det, c10 / det, c20 / det, c01 / det, c11 / det, c21 / det, c02 / det, c12 / det, c22 / det];
+    var invScale = Math.abs(invRaw[8]) > 1e-12 ? invRaw[8] : 1;
+    var Hinv = invRaw.map(function (v) { return v / invScale; });
+    var sqErr = 0;
+    for (var m = 0; m < 4; m++) {
+      var pw = H[6] * pts[m][0] + H[7] * pts[m][1] + H[8];
+      var pu = (H[0] * pts[m][0] + H[1] * pts[m][1] + H[2]) / pw;
+      var pv = (H[3] * pts[m][0] + H[4] * pts[m][1] + H[5]) / pw;
+      sqErr += Math.pow(pu - dst[m][0], 2) + Math.pow(pv - dst[m][1], 2);
+    }
+    var rmse = Math.sqrt(sqErr / 4);
+    var dTop = Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]);
+    var dRight = Math.hypot(pts[2][0] - pts[1][0], pts[2][1] - pts[1][1]);
+    var dBot = Math.hypot(pts[2][0] - pts[3][0], pts[2][1] - pts[3][1]);
+    var dLeft = Math.hypot(pts[3][0] - pts[0][0], pts[3][1] - pts[0][1]);
+    var maxTiltRatio = Math.max(Math.max(dTop, dBot) / Math.max(Math.min(dTop, dBot), 1e-9), Math.max(dLeft, dRight) / Math.max(Math.min(dLeft, dRight), 1e-9));
+    var area2 = 0;
+    for (var aIdx = 0; aIdx < 4; aIdx++) {
+      var cn = pts[(aIdx + 1) % 4];
+      area2 += pts[aIdx][0] * cn[1] - cn[0] * pts[aIdx][1];
+    }
+    var umPerPx = null;
+    if (typeof input.physicalWidthMm === 'number' && input.physicalWidthMm > 0) {
+      umPerPx = Number(((input.physicalWidthMm * 1000) / w).toFixed(4));
+    } else if (typeof input.physicalHeightMm === 'number' && input.physicalHeightMm > 0) {
+      umPerPx = Number(((input.physicalHeightMm * 1000) / h).toFixed(4));
+    }
+    return {
+      homographySrcToDst: H,
+      homographyDstToSrc: Hinv,
+      outputWidthPx: w,
+      outputHeightPx: h,
+      reprojectionRmsePx: rmse,
+      quadAreaPx2: Number((Math.abs(area2) * 0.5).toFixed(2)),
+      aspectRatioSrc: Number((((dTop + dBot) * 0.5) / Math.max((dLeft + dRight) * 0.5, 1e-9)).toFixed(4)),
+      aspectRatioDst: Number((w / h).toFixed(4)),
+      maxTiltRatio: Number(maxTiltRatio.toFixed(4)),
+      conditionOk: rmse < 1e-3 && maxTiltRatio < 3.0,
+      rectifiedUmPerPx: umPerPx,
+      calibrationStatus: umPerPx !== null ? 'measured' : 'refused',
+      warnings: maxTiltRatio > 1.35 ? ['Strong perspective tilt detected; hold phone flatter above the bench.'] : [],
+    };
+  }
+
+  function liveV2EvaluateCaptureGlareAndScale(input) {
+    var samples = Array.isArray(input.lumaSamples) ? input.lumaSamples : null;
+    var depth = input.bitDepth || 8;
+    var maxCode = (1 << depth) - 1;
+    var glareCut = Math.ceil(maxCode * 0.96);
+    var underCut = Math.floor(maxCode * 0.02);
+    var glare = 0; var clipped = 0; var under = 0; var norms = [];
+    if (input.rgbaBase64) {
+      var raw = base64ToUint8(input.rgbaBase64);
+      depth = 8;
+      for (var p = 0; p + 3 < raw.length; p += 4) {
+        var r = raw[p]; var g = raw[p + 1]; var bl = raw[p + 2];
+        var luma = (0.2126 * r + 0.7152 * g + 0.0722 * bl) / 255;
+        norms.push(luma);
+        if (r === 255 || g === 255 || bl === 255) clipped++;
+        if ((luma >= 0.94 && (Math.max(r, g, bl) - Math.min(r, g, bl)) <= 18) || (r >= 254 && g >= 254 && bl >= 254)) glare++;
+        if (luma <= 0.02) under++;
+      }
+    } else if (samples && samples.length) {
+      for (var i = 0; i < samples.length; i++) {
+        var v = Math.min(maxCode, Math.max(0, Number(samples[i])));
+        norms.push(v / maxCode);
+        if (v >= maxCode) clipped++;
+        if (v >= glareCut) glare++;
+        if (v <= underCut) under++;
+      }
+    } else {
+      throw new Error('evaluate_capture_glare_and_scale requires lumaSamples or rgbaBase64');
+    }
+    var n = norms.length;
+    var glarePct = Number(((glare / n) * 100).toFixed(3));
+    var clippedPct = Number(((clipped / n) * 100).toFixed(3));
+    var underPct = Number(((under / n) * 100).toFixed(3));
+    var glareThresh = typeof input.glareWarnThresholdPct === 'number' ? input.glareWarnThresholdPct : 2.0;
+    var clipThresh = typeof input.clippedWarnThresholdPct === 'number' ? input.clippedWarnThresholdPct : 0.5;
+    var sorted = norms.slice().sort(function (a, b) { return a - b; });
+    var p01 = sorted[Math.round((n - 1) * 0.01)] || 0;
+    var p99 = sorted[Math.round((n - 1) * 0.99)] || 0;
+    var mean = norms.reduce(function (a, b) { return a + b; }, 0) / n;
+    var glareWarning = glarePct >= glareThresh;
+    var clippedWarning = clippedPct >= clipThresh;
+    var warnings = [];
+    if (clippedWarning) warnings.push('Sensor saturation clipping detected (' + clippedPct.toFixed(2) + '%).');
+    if (glareWarning) warnings.push('Specular glare covers ' + glarePct.toFixed(2) + '% of frame.');
+    var severity = (clippedPct >= 5.0 || glarePct >= 10.0) ? 'block' : (glareWarning || clippedWarning || underPct >= 80.0 ? 'warn' : 'ok');
+
+    var umPerPx = null; var calSource = 'uncalibrated'; var refMm = null;
+    var ref = input.calibrationReference;
+    if (ref && ref.kind === 'petri_dish_90mm') {
+      refMm = typeof ref.diameterMm === 'number' ? ref.diameterMm : 90.0;
+      if (!(ref.measuredDiameterPx > 0)) throw new Error('measuredDiameterPx must be > 0');
+      umPerPx = Number(((refMm * 1000) / ref.measuredDiameterPx).toFixed(4));
+      calSource = 'petri_dish_90mm';
+    } else if (ref && ref.kind === 'plate_96_well') {
+      var axisMap = { outer_length: 127.76, outer_width: 85.48, well_span_12_cols: 99.0, well_span_8_rows: 63.0, well_pitch: 9.0 };
+      refMm = axisMap[ref.spanAxis || 'outer_length'] || 127.76;
+      if (!(ref.measuredSpanPx > 0)) throw new Error('measuredSpanPx must be > 0');
+      umPerPx = Number(((refMm * 1000) / ref.measuredSpanPx).toFixed(4));
+      calSource = 'plate_96_well';
+    } else if (ref && ref.kind === 'fiducial_ruler') {
+      refMm = Number(ref.knownLengthMm);
+      if (!(ref.measuredSpanPx > 0) || !(refMm > 0)) throw new Error('fiducial_ruler span and length must be > 0');
+      umPerPx = Number(((refMm * 1000) / ref.measuredSpanPx).toFixed(4));
+      calSource = 'fiducial_ruler';
+    }
+    return {
+      sampleCount: n,
+      bitDepth: depth,
+      glarePct: glarePct,
+      clippedPct: clippedPct,
+      underexposedPct: underPct,
+      meanLumaNorm: Number(mean.toFixed(4)),
+      p99LumaNorm: Number(p99.toFixed(4)),
+      dynamicRangeUsed: Number(Math.max(0, p99 - p01).toFixed(4)),
+      glareWarning: glareWarning,
+      clippedWarning: clippedWarning,
+      severity: severity,
+      warnings: warnings,
+      umPerPx: umPerPx,
+      mmPerPx: umPerPx !== null ? Number((umPerPx / 1000).toFixed(6)) : null,
+      pxPerMm: umPerPx !== null ? Number((1000 / umPerPx).toFixed(4)) : null,
+      calibrationStatus: umPerPx !== null ? 'measured' : 'refused',
+      calibrationSource: calSource,
+      referencePhysicalMm: refMm,
+    };
   }
 
   /**

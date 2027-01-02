@@ -40,6 +40,13 @@ fn context_with_plugin_acl() -> tauri::Context<tauri::test::MockRuntime> {
         "list_handoffs",
         "trigger_haptic",
         "ensure_odr_pack",
+        "live_v2_sign_envelope",
+        "live_v2_verify_envelope",
+        "create_ios_pairing_challenge",
+        "verify_ios_pairing_ack",
+        "validate_pencil_stroke_batch",
+        "rectify_quad_homography_params",
+        "evaluate_capture_glare_and_scale",
     ] {
         let id = format!("allow-{}", cmd.replace('_', "-"));
         let p: Permission =
@@ -397,4 +404,150 @@ fn commands_round_trip_through_ipc() {
     );
     let fig_consumed = invoke(&figsmith_win, "consume_handoff", json!({"handoffId": id})).unwrap();
     assert!(fig_consumed["payload"]["consumedAtIso"].is_string());
+
+    // --- osi-live-v2 QR pairing, HMAC signing/replay, Apple Pencil batch & AR capture pre-flight ---
+    let created = invoke(
+        &w,
+        "create_ios_pairing_challenge",
+        json!({"input": {"wsUrl": "ws://192.168.1.40:47881/osi-live-v2", "ttlMs": 120000}}),
+    )
+    .expect("create_ios_pairing_challenge");
+    assert_eq!(created["strictOffline"], true);
+    assert_eq!(created["transport"], "local_lan");
+    let challenge = created["challenge"].clone();
+    let pairing_code = challenge["pairingCode"].as_str().unwrap();
+    let secret = created["hmacSecret"].as_str().unwrap();
+
+    // Cloud pairing URL MUST be rejected under strict_offline (zero cloud servers)
+    let cloud_err = invoke(
+        &w,
+        "create_ios_pairing_challenge",
+        json!({"input": {"wsUrl": "wss://cloud.pixelogy.io:47881/osi-live-v2"}}),
+    )
+    .unwrap_err();
+    assert!(
+        cloud_err.as_str().unwrap().contains("OSI_NON_LOCAL_HOST"),
+        "{cloud_err}"
+    );
+
+    let ack = json!({
+        "kind": "ios.qr_pairing_ack.v2",
+        "sessionId": challenge["sessionId"],
+        "deviceName": "iPad Pro M4",
+        "iosAppVersion": "0.2.0",
+        "pencilGeneration": "apple_pencil_pro",
+        "pairingCodeSha256": tauri_plugin_osi_platform::handoff::sha256_hex(pairing_code.as_bytes()),
+        "acceptedAtIso": challenge["issuedAtIso"]
+    });
+    let session = invoke(
+        &w,
+        "verify_ios_pairing_ack",
+        json!({"challenge": challenge, "ack": ack}),
+    )
+    .expect("verify_ios_pairing_ack");
+    assert_eq!(session["sessionId"], challenge["sessionId"]);
+    assert_eq!(session["strictOffline"], true);
+
+    // Apple Pencil stroke validation, sequence ordering, and HMAC envelope signing
+    let img_sha = "d".repeat(64);
+    let batch = invoke(
+        &w,
+        "validate_pencil_stroke_batch",
+        json!({
+            "input": {
+                "expectedSessionId": challenge["sessionId"],
+                "expectedImageSha256": img_sha,
+                "lastAcceptedSeq": 0,
+                "hmacSecret": secret,
+                "strokes": [
+                    {
+                        "kind": "ios.pencil_stroke.v2",
+                        "sessionId": challenge["sessionId"],
+                        "imageId": "gel-1",
+                        "imageSha256": img_sha,
+                        "strokeId": "s1",
+                        "seq": 1,
+                        "phase": "began",
+                        "tool": "sam2_box",
+                        "points": [{"xNorm": 0.1, "yNorm": 0.2, "pressure": 0.7, "altitudeRad": 1.1, "azimuthRad": 0.2, "timestampMs": 10}]
+                    },
+                    {
+                        "kind": "ios.pencil_stroke.v2",
+                        "sessionId": challenge["sessionId"],
+                        "imageId": "gel-1",
+                        "imageSha256": img_sha,
+                        "strokeId": "s1-stale",
+                        "seq": 1,
+                        "phase": "moved",
+                        "tool": "sam2_box",
+                        "points": [{"xNorm": 0.2, "yNorm": 0.3, "pressure": 0.7, "altitudeRad": 1.1, "azimuthRad": 0.2, "timestampMs": 20}]
+                    }
+                ]
+            }
+        }),
+    )
+    .expect("validate_pencil_stroke_batch");
+    assert_eq!(batch["acceptedStrokes"].as_array().unwrap().len(), 1);
+    assert_eq!(batch["droppedStaleSeqs"], json!([1]));
+    let signed_env = batch["signedEnvelopes"][0].clone();
+
+    // Verify signed envelope once -> succeeds; second time -> replay rejected
+    let verified_env = invoke(
+        &w,
+        "live_v2_verify_envelope",
+        json!({
+            "envelope": signed_env,
+            "secret": secret,
+            "options": {"expectedSourceApp": "openscienceinfra-ios", "expectedTargetApp": "pixelogy"}
+        }),
+    )
+    .expect("live_v2_verify_envelope");
+    assert_eq!(verified_env["valid"], true);
+    let replay_err = invoke(
+        &w,
+        "live_v2_verify_envelope",
+        json!({"envelope": signed_env, "secret": secret}),
+    )
+    .unwrap_err();
+    assert!(
+        replay_err.as_str().unwrap().contains("OSI_REPLAY_DETECTED"),
+        "{replay_err}"
+    );
+
+    // AR Bench Capture homography DLT + glare/scale pre-flight
+    let hom = invoke(
+        &w,
+        "rectify_quad_homography_params",
+        json!({
+            "input": {
+                "sourceCorners": [[100.0, 50.0], [900.0, 80.0], [940.0, 680.0], [70.0, 640.0]],
+                "outputWidthPx": 1000,
+                "outputHeightPx": 600,
+                "physicalWidthMm": 100.0,
+                "physicalHeightMm": 60.0
+            }
+        }),
+    )
+    .expect("rectify_quad_homography_params");
+    assert_eq!(hom["conditionOk"], true);
+    assert_eq!(hom["rectifiedUmPerPx"], 100.0);
+
+    let preflight = invoke(
+        &w,
+        "evaluate_capture_glare_and_scale",
+        json!({
+            "input": {
+                "lumaSamples": [110, 120, 130, 125, 255],
+                "bitDepth": 8,
+                "calibrationReference": {
+                    "kind": "petri_dish_90mm",
+                    "measuredDiameterPx": 1800.0
+                }
+            }
+        }),
+    )
+    .expect("evaluate_capture_glare_and_scale");
+    assert_eq!(preflight["umPerPx"], 50.0);
+    assert_eq!(preflight["clippedWarning"], true);
+    assert_eq!(preflight["severity"], "block");
 }

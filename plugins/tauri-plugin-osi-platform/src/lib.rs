@@ -21,6 +21,7 @@ use tauri::{
 
 pub mod error;
 pub mod handoff;
+pub mod live_v2;
 pub mod models;
 pub mod native;
 pub mod platform;
@@ -158,6 +159,13 @@ fn build_plugin<R: Runtime>(hook: Option<StrictOfflineHook<R>>) -> TauriPlugin<R
             commands::list_handoffs,
             commands::trigger_haptic,
             commands::ensure_odr_pack,
+            commands::live_v2_sign_envelope,
+            commands::live_v2_verify_envelope,
+            commands::create_ios_pairing_challenge,
+            commands::verify_ios_pairing_ack,
+            commands::validate_pencil_stroke_batch,
+            commands::rectify_quad_homography_params,
+            commands::evaluate_capture_glare_and_scale,
         ])
         .setup(move |app, _api| {
             let vault_root = resolve_vault_root(app)?;

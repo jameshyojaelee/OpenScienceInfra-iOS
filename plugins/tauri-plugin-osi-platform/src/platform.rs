@@ -33,6 +33,7 @@ pub struct PlatformCore {
     /// Host-tracked studio slug currently mounted in `"main"` via top-level navigation (iOS).
     /// Prevents `window.history.replaceState(null, '', '/index.html')` from escalating to Hub.
     latched_main_studio: RwLock<Option<String>>,
+    live_v2_replay: Mutex<crate::live_v2::OsiReplayGuard>,
 }
 
 impl PlatformCore {
@@ -42,6 +43,7 @@ impl PlatformCore {
             settings: Mutex::new(SettingsStore::load(settings_path)),
             videos: Mutex::new(VideoRegistry::default()),
             latched_main_studio: RwLock::new(None),
+            live_v2_replay: Mutex::new(crate::live_v2::OsiReplayGuard::default()),
         })
     }
 
@@ -86,6 +88,10 @@ impl PlatformCore {
 
     pub fn videos(&self) -> std::sync::MutexGuard<'_, VideoRegistry> {
         self.videos.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn live_v2_replay(&self) -> std::sync::MutexGuard<'_, crate::live_v2::OsiReplayGuard> {
+        self.live_v2_replay.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Destination folder for an import: explicit studio first, then the extension table,

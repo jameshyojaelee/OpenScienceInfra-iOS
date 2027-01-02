@@ -8,7 +8,7 @@ use tauri::{command, AppHandle, Emitter, Runtime, State, Webview};
 
 use crate::{
     error::{Error, Result},
-    handoff,
+    handoff, live_v2,
     models::{
         AnchorRect, ConsumedHandoff, CreateHandoffInput, HandoffPayload, HapticStyle,
         LabImageCaptureOptions, LabImageCaptureResult, LabImageFormat, MultiUtiClipboardPayload,
@@ -1098,6 +1098,83 @@ pub(crate) async fn ensure_odr_pack<R: Runtime>(
     validate_odr_tag(&tag)?;
     let allow_download = !state.core.strict_offline();
     state.native.ensure_odr_pack(&tag, allow_download).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// osi-live-v2 Apple Pencil Companion & AR Bench Capture Pre-Flight
+// ---------------------------------------------------------------------------------------------
+
+#[command]
+pub(crate) async fn live_v2_sign_envelope<R: Runtime>(
+    _app: AppHandle<R>,
+    _state: State<'_, OsiPlatform<R>>,
+    input: live_v2::SignOsiEnvelopeInput,
+    secret: String,
+) -> Result<live_v2::OsiSignedEnvelopeV2> {
+    live_v2::sign_osi_envelope(input, secret.as_bytes())
+}
+
+#[command]
+pub(crate) async fn live_v2_verify_envelope<R: Runtime>(
+    _app: AppHandle<R>,
+    state: State<'_, OsiPlatform<R>>,
+    envelope: live_v2::OsiSignedEnvelopeV2,
+    secret: String,
+    options: Option<live_v2::VerifyOsiEnvelopeOptions>,
+) -> Result<live_v2::VerifiedOsiEnvelopeResult> {
+    let strict_offline = state.core.strict_offline();
+    let opts = options.unwrap_or_default();
+    let mut guard = state.core.live_v2_replay();
+    live_v2::verify_osi_envelope(&envelope, secret.as_bytes(), &opts, Some(&mut guard), strict_offline)
+}
+
+#[command]
+pub(crate) async fn create_ios_pairing_challenge<R: Runtime>(
+    _app: AppHandle<R>,
+    state: State<'_, OsiPlatform<R>>,
+    input: Option<live_v2::CreateIosPairingChallengeInput>,
+) -> Result<live_v2::CreatedIosPairingChallenge> {
+    let strict_offline = state.core.strict_offline();
+    live_v2::create_ios_pairing_challenge(input.unwrap_or_default(), strict_offline)
+}
+
+#[command]
+pub(crate) async fn verify_ios_pairing_ack<R: Runtime>(
+    _app: AppHandle<R>,
+    state: State<'_, OsiPlatform<R>>,
+    challenge: live_v2::IosQrPairingChallengeV2,
+    ack: live_v2::IosQrPairingAckV2,
+    now_ms: Option<i64>,
+) -> Result<live_v2::VerifiedIosPairingSession> {
+    let strict_offline = state.core.strict_offline();
+    live_v2::verify_ios_pairing_ack(&challenge, &ack, now_ms, strict_offline)
+}
+
+#[command]
+pub(crate) async fn validate_pencil_stroke_batch<R: Runtime>(
+    _app: AppHandle<R>,
+    _state: State<'_, OsiPlatform<R>>,
+    input: live_v2::PencilStrokeBatchInput,
+) -> Result<live_v2::PencilStrokeBatchResult> {
+    live_v2::validate_and_batch_pencil_strokes(input)
+}
+
+#[command]
+pub(crate) async fn rectify_quad_homography_params<R: Runtime>(
+    _app: AppHandle<R>,
+    _state: State<'_, OsiPlatform<R>>,
+    input: live_v2::QuadHomographyInput,
+) -> Result<live_v2::QuadHomographyResult> {
+    live_v2::rectify_quad_homography_params(input)
+}
+
+#[command]
+pub(crate) async fn evaluate_capture_glare_and_scale<R: Runtime>(
+    _app: AppHandle<R>,
+    _state: State<'_, OsiPlatform<R>>,
+    input: live_v2::CapturePreflightInput,
+) -> Result<live_v2::CapturePreflightResult> {
+    live_v2::evaluate_capture_glare_and_scale(input)
 }
 
 #[cfg(test)]

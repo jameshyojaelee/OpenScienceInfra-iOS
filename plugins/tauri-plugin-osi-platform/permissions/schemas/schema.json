@@ -331,6 +331,18 @@
           "markdownDescription": "Denies the create_handoff command without any pre-configured scope."
         },
         {
+          "description": "Enables the create_ios_pairing_challenge command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-create-ios-pairing-challenge",
+          "markdownDescription": "Enables the create_ios_pairing_challenge command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the create_ios_pairing_challenge command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-create-ios-pairing-challenge",
+          "markdownDescription": "Denies the create_ios_pairing_challenge command without any pre-configured scope."
+        },
+        {
           "description": "Enables the ensure_odr_pack command without any pre-configured scope.",
           "type": "string",
           "const": "allow-ensure-odr-pack",
@@ -341,6 +353,18 @@
           "type": "string",
           "const": "deny-ensure-odr-pack",
           "markdownDescription": "Denies the ensure_odr_pack command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the evaluate_capture_glare_and_scale command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-evaluate-capture-glare-and-scale",
+          "markdownDescription": "Enables the evaluate_capture_glare_and_scale command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the evaluate_capture_glare_and_scale command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-evaluate-capture-glare-and-scale",
+          "markdownDescription": "Denies the evaluate_capture_glare_and_scale command without any pre-configured scope."
         },
         {
           "description": "Enables the get_system_info command without any pre-configured scope.",
@@ -367,6 +391,30 @@
           "markdownDescription": "Denies the list_handoffs command without any pre-configured scope."
         },
         {
+          "description": "Enables the live_v2_sign_envelope command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-v2-sign-envelope",
+          "markdownDescription": "Enables the live_v2_sign_envelope command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_v2_sign_envelope command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-v2-sign-envelope",
+          "markdownDescription": "Denies the live_v2_sign_envelope command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the live_v2_verify_envelope command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-live-v2-verify-envelope",
+          "markdownDescription": "Enables the live_v2_verify_envelope command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the live_v2_verify_envelope command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-live-v2-verify-envelope",
+          "markdownDescription": "Denies the live_v2_verify_envelope command without any pre-configured scope."
+        },
+        {
           "description": "Enables the pick_files command without any pre-configured scope.",
           "type": "string",
           "const": "allow-pick-files",
@@ -389,6 +437,18 @@
           "type": "string",
           "const": "deny-pick-folder",
           "markdownDescription": "Denies the pick_folder command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the rectify_quad_homography_params command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-rectify-quad-homography-params",
+          "markdownDescription": "Enables the rectify_quad_homography_params command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the rectify_quad_homography_params command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-rectify-quad-homography-params",
+          "markdownDescription": "Denies the rectify_quad_homography_params command without any pre-configured scope."
         },
         {
           "description": "Enables the save_or_share_file command without any pre-configured scope.",
@@ -427,6 +487,18 @@
           "markdownDescription": "Denies the trigger_haptic command without any pre-configured scope."
         },
         {
+          "description": "Enables the validate_pencil_stroke_batch command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-validate-pencil-stroke-batch",
+          "markdownDescription": "Enables the validate_pencil_stroke_batch command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the validate_pencil_stroke_batch command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-validate-pencil-stroke-batch",
+          "markdownDescription": "Denies the validate_pencil_stroke_batch command without any pre-configured scope."
+        },
+        {
           "description": "Enables the vault_list command without any pre-configured scope.",
           "type": "string",
           "const": "allow-vault-list",
@@ -461,6 +533,18 @@
           "type": "string",
           "const": "deny-vault-write-bytes",
           "markdownDescription": "Denies the vault_write_bytes command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the verify_ios_pairing_ack command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-verify-ios-pairing-ack",
+          "markdownDescription": "Enables the verify_ios_pairing_ack command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the verify_ios_pairing_ack command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-verify-ios-pairing-ack",
+          "markdownDescription": "Denies the verify_ios_pairing_ack command without any pre-configured scope."
         },
         {
           "description": "Enables the video_export_cancel command without any pre-configured scope.",
@@ -535,10 +619,10 @@
           "markdownDescription": "Denies the write_clipboard_multi_uti command without any pre-configured scope."
         },
         {
-          "description": "Default studio-safe `plugin:osi-platform|*` permissions. Intentionally omits\n`allow-set-strict-offline` so mounted studio sub-apps cannot downgrade Strict Offline Mode;\nHub-only privileges live in `osi-platform:hub`.\n\n#### This default permission set includes:\n\n- `allow-get-system-info`\n- `allow-pick-files`\n- `allow-pick-folder`\n- `allow-save-or-share-file`\n- `allow-vault-list`\n- `allow-vault-read-bytes`\n- `allow-vault-write-bytes`\n- `allow-write-clipboard-multi-uti`\n- `allow-capture-lab-image`\n- `allow-video-export-probe`\n- `allow-video-export-start`\n- `allow-video-export-push-frame`\n- `allow-video-export-finish`\n- `allow-video-export-cancel`\n- `allow-create-handoff`\n- `allow-consume-handoff`\n- `allow-list-handoffs`\n- `allow-trigger-haptic`\n- `allow-ensure-odr-pack`",
+          "description": "Default studio-safe `plugin:osi-platform|*` permissions. Intentionally omits\n`allow-set-strict-offline` so mounted studio sub-apps cannot downgrade Strict Offline Mode;\nHub-only privileges live in `osi-platform:hub`.\n\n#### This default permission set includes:\n\n- `allow-get-system-info`\n- `allow-pick-files`\n- `allow-pick-folder`\n- `allow-save-or-share-file`\n- `allow-vault-list`\n- `allow-vault-read-bytes`\n- `allow-vault-write-bytes`\n- `allow-write-clipboard-multi-uti`\n- `allow-capture-lab-image`\n- `allow-video-export-probe`\n- `allow-video-export-start`\n- `allow-video-export-push-frame`\n- `allow-video-export-finish`\n- `allow-video-export-cancel`\n- `allow-create-handoff`\n- `allow-consume-handoff`\n- `allow-list-handoffs`\n- `allow-trigger-haptic`\n- `allow-ensure-odr-pack`\n- `allow-live-v2-sign-envelope`\n- `allow-live-v2-verify-envelope`\n- `allow-create-ios-pairing-challenge`\n- `allow-verify-ios-pairing-ack`\n- `allow-validate-pencil-stroke-batch`\n- `allow-rectify-quad-homography-params`\n- `allow-evaluate-capture-glare-and-scale`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default studio-safe `plugin:osi-platform|*` permissions. Intentionally omits\n`allow-set-strict-offline` so mounted studio sub-apps cannot downgrade Strict Offline Mode;\nHub-only privileges live in `osi-platform:hub`.\n\n#### This default permission set includes:\n\n- `allow-get-system-info`\n- `allow-pick-files`\n- `allow-pick-folder`\n- `allow-save-or-share-file`\n- `allow-vault-list`\n- `allow-vault-read-bytes`\n- `allow-vault-write-bytes`\n- `allow-write-clipboard-multi-uti`\n- `allow-capture-lab-image`\n- `allow-video-export-probe`\n- `allow-video-export-start`\n- `allow-video-export-push-frame`\n- `allow-video-export-finish`\n- `allow-video-export-cancel`\n- `allow-create-handoff`\n- `allow-consume-handoff`\n- `allow-list-handoffs`\n- `allow-trigger-haptic`\n- `allow-ensure-odr-pack`"
+          "markdownDescription": "Default studio-safe `plugin:osi-platform|*` permissions. Intentionally omits\n`allow-set-strict-offline` so mounted studio sub-apps cannot downgrade Strict Offline Mode;\nHub-only privileges live in `osi-platform:hub`.\n\n#### This default permission set includes:\n\n- `allow-get-system-info`\n- `allow-pick-files`\n- `allow-pick-folder`\n- `allow-save-or-share-file`\n- `allow-vault-list`\n- `allow-vault-read-bytes`\n- `allow-vault-write-bytes`\n- `allow-write-clipboard-multi-uti`\n- `allow-capture-lab-image`\n- `allow-video-export-probe`\n- `allow-video-export-start`\n- `allow-video-export-push-frame`\n- `allow-video-export-finish`\n- `allow-video-export-cancel`\n- `allow-create-handoff`\n- `allow-consume-handoff`\n- `allow-list-handoffs`\n- `allow-trigger-haptic`\n- `allow-ensure-odr-pack`\n- `allow-live-v2-sign-envelope`\n- `allow-live-v2-verify-envelope`\n- `allow-create-ios-pairing-challenge`\n- `allow-verify-ios-pairing-ack`\n- `allow-validate-pencil-stroke-batch`\n- `allow-rectify-quad-homography-params`\n- `allow-evaluate-capture-glare-and-scale`"
         },
         {
           "description": "Hub-shell-only `plugin:osi-platform|*` privileges (`allow-set-strict-offline`).\nNever grant this permission set to studio sub-app capabilities.\n\n#### This permission set includes:\n\n- `allow-set-strict-offline`",

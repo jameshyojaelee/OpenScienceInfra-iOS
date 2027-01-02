@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-rectify-quad-homography-params"
+description = "Enables the rectify_quad_homography_params command without any pre-configured scope."
+commands.allow = ["rectify_quad_homography_params"]
+
+[[permission]]
+identifier = "deny-rectify-quad-homography-params"
+description = "Denies the rectify_quad_homography_params command without any pre-configured scope."
+commands.deny = ["rectify_quad_homography_params"]
