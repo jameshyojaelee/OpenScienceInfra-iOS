@@ -628,6 +628,7 @@ describe('<App /> end-to-end Command Palette workflows & Strict Offline isolatio
 
     const r2Studios = STUDIOS.map((s) => ({
       ...s,
+      bundled: true,
       deliveryMode: 'r2-lazy' as const,
       entry: `https://bundles.openscienceinfra.com/${s.slug}/${s.version}/index.html`,
     }));
@@ -666,8 +667,8 @@ describe('<App /> end-to-end Command Palette workflows & Strict Offline isolatio
     try {
       const remoteEntryStudios = STUDIOS.map((s) =>
         s.slug === 'pstash'
-          ? { ...s, deliveryMode: undefined, entry: 'https://bundles.openscienceinfra.com/pstash/0.2.1/index.html' }
-          : { ...s, deliveryMode: 'r2-lazy' as const, entry: './studios/' + s.slug + '/index.html' },
+          ? { ...s, bundled: true, deliveryMode: undefined, entry: 'https://bundles.openscienceinfra.com/pstash/0.2.1/index.html' }
+          : { ...s, bundled: true, deliveryMode: 'r2-lazy' as const, entry: './studios/' + s.slug + '/index.html' },
       );
       const getSystemInfo = vi.fn(async () => ({
         deviceClass: 'ipad' as const,

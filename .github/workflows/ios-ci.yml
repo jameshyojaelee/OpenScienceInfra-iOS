@@ -95,6 +95,9 @@ jobs:
             repo: jameshyojaelee/Pixelogy
             dist: apps/web/dist-ios
             pm: npm
+            needsWasm: true
+            wasmTools: wasm-pack
+            rustWorkspaces: .
           - studio: cytocount
             repo: jameshyojaelee/CytoCount
             dist: web
@@ -103,6 +106,9 @@ jobs:
             repo: jameshyojaelee/BondSmith
             dist: apps/desktop/dist-ios
             pm: pnpm
+            needsWasm: true
+            wasmTools: wasm-pack@0.15.2,wasm-bindgen-cli@0.2.130
+            rustWorkspaces: crates/bondsmith-wasm
           - studio: sigcurve
             repo: jameshyojaelee/SigCurve
             dist: apps/web/dist-ios
@@ -111,10 +117,26 @@ jobs:
             repo: jameshyojaelee/FigSmith
             dist: apps/web/dist-ios
             pm: npm
+            needsWasm: true
+            wasmTools: wasm-pack
+            rustWorkspaces: .
     steps:
       - uses: actions/checkout@v4
         with:
           repository: ${{ matrix.repo }}
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.needsWasm == true
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.needsWasm == true
+        with:
+          workspaces: ${{ matrix.rustWorkspaces }}
+      - name: Install wasm-pack
+        if: matrix.needsWasm == true
+        uses: taiki-e/install-action@v2
+        with:
+          tool: ${{ matrix.wasmTools }}
       - uses: actions/setup-node@v4
         if: matrix.pm == 'npm'
         with:
@@ -126,8 +148,6 @@ jobs:
           node-version: '22'
       - uses: pnpm/action-setup@v4
         if: matrix.pm == 'pnpm'
-        with:
-          version: 10
       - name: Install & build (npm)
         if: matrix.pm == 'npm'
         run: |
@@ -158,6 +178,7 @@ jobs:
           path: OpenScienceInfra-iOS
       - name: Checkout sibling studio Rust plugin repos
         run: |
+          git clone --depth 1 "https://github.com/jameshyojaelee/osi.git" "OpenScienceInfra"
           for repo in pStash FlowCyto Pixelogy BondSmith SigCurve FigSmith; do
             git clone --depth 1 "https://github.com/jameshyojaelee/${repo}.git" "${repo}"
           done

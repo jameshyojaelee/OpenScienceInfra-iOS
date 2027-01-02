@@ -34,7 +34,7 @@ import {
   type RuntimeLane,
   type TrustedRegistryKeys,
 } from '../lib/registryLoader';
-import { findStudio, hexToRgba, STUDIOS } from '../lib/studios';
+import { findStudio, hexToRgba, STUDIOS, type StudioEntry } from '../lib/studios';
 import {
   AUTO_UI_PACKS,
   AutoUiRenderer,
@@ -67,6 +67,8 @@ interface CatalogState {
 export interface StoreCatalogProps {
   /** Catalog to show. When omitted, `/registry.json` is loaded, with the bundled copy as fallback. */
   registry?: RegistryV2;
+  /** Studio entries used to determine bundled status and accent colors. Defaults to generated `STUDIOS`. */
+  studios?: readonly StudioEntry[];
   /** Keys that may sign the catalog. Without them it is shown without signature verification. */
   trustedKeys?: TrustedRegistryKeys;
   storedTargetsVersion?: number;
@@ -103,6 +105,7 @@ function sanitizeStoreAccentHex(raw: string | undefined): string {
 
 export function StoreCatalog({
   registry: registryProp,
+  studios = STUDIOS,
   trustedKeys,
   storedTargetsVersion = DEFAULT_R2_REGISTRY.signing.targetsVersion,
   nowIso,
@@ -443,7 +446,7 @@ export function StoreCatalog({
           const receipt = installed && receipts[app.id]?.version === installed.version ? receipts[app.id] : undefined;
           const busy = busyAppId === app.id;
           const displayName = getAppDisplayName(app);
-          const matchedStudio = findStudio(STUDIOS, app.id);
+          const matchedStudio = findStudio(studios, app.id);
           const accent = sanitizeStoreAccentHex(matchedStudio?.accentHex ?? getAppAccentHex(app));
           const isRevoked = Boolean(app.revoked);
           let resolution: { url: string; desktopDeepLink: string };

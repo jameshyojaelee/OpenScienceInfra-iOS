@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { InstalledApps, InstallReceipt, OsiStoreError, PermissionPreview } from '@osi/mobile-kit';
 import { DEFAULT_R2_REGISTRY, type RegistryV2 } from '../lib/registryLoader';
+import { STUDIOS } from '../lib/studios';
 import { StoreCatalog } from './StoreCatalog';
 
 afterEach(() => {
@@ -267,9 +268,12 @@ describe('StoreCatalog on a native desktop host', () => {
     const onLaunchBundle = vi.fn();
     const onOpenAutoUi = vi.fn();
 
+    const bundledStudios = STUDIOS.map((s) => ({ ...s, bundled: true }));
+
     render(
       <StoreCatalog
         nowIso="2026-12-23T12:00:00Z"
+        studios={bundledStudios}
         onLaunchBundle={onLaunchBundle}
         onOpenAutoUi={onOpenAutoUi}
       />,
