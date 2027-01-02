@@ -443,7 +443,9 @@ pub enum IosPencilPhaseV2 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IosPencilGenerationV2 {
+    #[serde(rename = "apple_pencil_1")]
     ApplePencil1,
+    #[serde(rename = "apple_pencil_2")]
     ApplePencil2,
     ApplePencilUsbC,
     ApplePencilPro,
@@ -1782,8 +1784,10 @@ pub enum Plate96SpanAxis {
     /// Full plate outer width: 85.48 mm (ANSI/SLAS 1-2004).
     OuterWidth,
     /// Well-center span across columns 1..12 (11 x 9.0 mm = 99.0 mm).
+    #[serde(rename = "well_span_12_cols")]
     WellSpan12Cols,
     /// Well-center span across rows A..H (7 x 9.0 mm = 63.0 mm).
+    #[serde(rename = "well_span_8_rows")]
     WellSpan8Rows,
     /// Adjacent well center-to-center pitch: 9.0 mm.
     WellPitch,
@@ -1805,14 +1809,14 @@ impl Plate96SpanAxis {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CaptureCalibrationReference {
-    #[serde(rename_all = "camelCase")]
+    #[serde(rename = "petri_dish_90mm", rename_all = "camelCase")]
     PetriDish90mm {
         measured_diameter_px: f64,
         /// Optional override if using a non-90mm dish (defaults to standard 90.0 mm).
         #[serde(default)]
         diameter_mm: Option<f64>,
     },
-    #[serde(rename_all = "camelCase")]
+    #[serde(rename = "plate_96_well", rename_all = "camelCase")]
     Plate96Well {
         measured_span_px: f64,
         #[serde(default)]
@@ -2526,5 +2530,41 @@ mod tests {
         assert_eq!(uncal.um_per_px, None);
         assert_eq!(uncal.calibration_status, "refused");
         assert_eq!(uncal.calibration_source, "uncalibrated");
+    }
+
+    #[test]
+    fn serde_digit_boundary_enum_names_match_ts_wire_contract() {
+        for (val, expected_json) in [
+            (IosPencilGenerationV2::ApplePencil1, r#""apple_pencil_1""#),
+            (IosPencilGenerationV2::ApplePencil2, r#""apple_pencil_2""#),
+        ] {
+            let encoded = serde_json::to_string(&val).unwrap();
+            assert_eq!(encoded, expected_json);
+            let decoded: IosPencilGenerationV2 = serde_json::from_str(expected_json).unwrap();
+            assert_eq!(decoded, val);
+        }
+
+        for (val, expected_json) in [
+            (Plate96SpanAxis::WellSpan12Cols, r#""well_span_12_cols""#),
+            (Plate96SpanAxis::WellSpan8Rows, r#""well_span_8_rows""#),
+        ] {
+            let encoded = serde_json::to_string(&val).unwrap();
+            assert_eq!(encoded, expected_json);
+            let decoded: Plate96SpanAxis = serde_json::from_str(expected_json).unwrap();
+            assert_eq!(decoded, val);
+        }
+
+        let petri_json = r#"{"kind":"petri_dish_90mm","measuredDiameterPx":1800.0}"#;
+        let petri: CaptureCalibrationReference = serde_json::from_str(petri_json).unwrap();
+        assert_eq!(
+            serde_json::to_value(&petri).unwrap()["kind"],
+            serde_json::json!("petri_dish_90mm")
+        );
+
+        let plate_json = r#"{"kind":"plate_96_well","measuredSpanPx":990.0,"spanAxis":"well_span_12_cols"}"#;
+        let plate: CaptureCalibrationReference = serde_json::from_str(plate_json).unwrap();
+        let plate_val = serde_json::to_value(&plate).unwrap();
+        assert_eq!(plate_val["kind"], serde_json::json!("plate_96_well"));
+        assert_eq!(plate_val["spanAxis"], serde_json::json!("well_span_12_cols"));
     }
 }
